@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import { and, desc, eq, gte, lte, ne, sql } from 'drizzle-orm';
 import { z } from 'zod';
-import { db } from '../../src/db/index.ts';
+import { classifyDbError, db } from '../../src/db/index.ts';
 import {
   accountTransfers,
   auditLogs,
@@ -940,16 +940,21 @@ router.get('/system-health', async (req: AuthRequest, res) => {
       lastBackup: latestBackup,
     });
   } catch (err) {
-    console.error('GET /system-health failed:', err);
-    res.status(503).json({
+    const classified = classifyDbError(err);
+    console.error(`GET /system-health failed [${classified.errorCode}]:`, classified.message);
+    res.status(classified.httpStatus).json({
       success: false,
       error: {
-        code: 'DB_UNAVAILABLE',
-        message: 'Database connection unavailable. New financial changes cannot currently be confirmed as saved.',
+        code: classified.errorCode,
+        message: `${classified.message} New financial changes cannot currently be confirmed as saved.`,
+        hint: classified.hint,
+        requestId: res.locals?.requestId ?? null,
       },
       data: {
         backendStatus: 'online',
         databaseStatus: 'unavailable',
+        errorCode: classified.errorCode,
+        hint: classified.hint,
       },
     });
   }

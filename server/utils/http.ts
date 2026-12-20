@@ -1,5 +1,6 @@
 import type { Request, Response } from 'express';
 import type { ZodError } from 'zod';
+import { classifyDbError } from '../../src/db/index.ts';
 
 export function ok(res: Response, data: unknown, message = 'OK', status = 200) {
   return res.status(status).json({
@@ -59,31 +60,39 @@ export function getIdemKey(req: Request, bodyKey?: unknown): string | undefined 
 export function handleDbError(res: Response, err: unknown, fallbackMessage: string) {
   const e = err as { code?: string; cause?: { code?: string }; message?: string } | null;
   const pgCode = e?.code || e?.cause?.code || '';
-  const msg = String(e?.message || '');
   const reqId = res.locals?.requestId ?? null;
 
-  console.error(`[API DB ERROR req=${reqId} code=${pgCode || 'none'}]`, e?.message || err);
+  const classified = classifyDbError(err);
+  console.error(
+    `[API DB ERROR req=${reqId} pgCode=${pgCode || 'none'} class=${classified.errorCode}]`,
+    classified.message
+  );
 
   if (
-    pgCode === '08001' ||
-    pgCode === '08006' ||
-    pgCode === '08003' ||
-    pgCode === '57P01' ||
-    pgCode === 'ECONNREFUSED' ||
-    pgCode === 'ETIMEDOUT' ||
-    pgCode === 'ENOTFOUND' ||
-    pgCode === 'EHOSTUNREACH' ||
-    /connection terminated|connect ECONNREFUSED|timeout expired|too many clients/i.test(msg)
+    classified.errorCode === 'DB_NOT_CONFIGURED' ||
+    classified.errorCode === 'DB_UNIX_SOCKET_UNSUPPORTED' ||
+    classified.errorCode === 'DB_INVALID_URL' ||
+    classified.errorCode === 'DB_AUTH_FAILED' ||
+    classified.errorCode === 'DB_SSL_ERROR' ||
+    classified.errorCode === 'DB_HOST_UNREACHABLE' ||
+    classified.errorCode === 'DB_CONNECTION_REFUSED' ||
+    classified.errorCode === 'DB_TIMEOUT' ||
+    classified.errorCode === 'DB_POOL_EXHAUSTED' ||
+    classified.errorCode === 'DB_NAME_MISSING' ||
+    classified.errorCode === 'DB_CONNECTION_TERMINATED'
   ) {
     return fail(
       res,
-      'DB_UNAVAILABLE',
-      'FINOVITA cannot currently connect to its database. Your changes have not been confirmed as saved.',
-      503
+      classified.errorCode === 'DB_CONNECTION_TERMINATED' || classified.errorCode === 'DB_TIMEOUT'
+        ? 'DB_UNAVAILABLE'
+        : classified.errorCode,
+      `${classified.message} Your changes have not been confirmed as saved.`,
+      classified.httpStatus,
+      { errorCode: classified.errorCode, hint: classified.hint }
     );
   }
 
-  if (pgCode === '42P01' || pgCode === '42703') {
+  if (classified.errorCode === 'DB_SCHEMA_MISSING') {
     return fail(
       res,
       'SCHEMA_MISMATCH',

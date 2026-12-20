@@ -4,6 +4,7 @@ import { AppProvider, useApp } from './contexts/AppContext.tsx';
 import { AuthGate } from './components/AuthGate.tsx';
 import { AppShell } from './components/AppShell.tsx';
 import { FinoraLogo } from './components/FinoraLogo.tsx';
+import { StartupScreen } from './components/StartupScreen.tsx';
 import { DashboardPage } from './pages/DashboardPage.tsx';
 import { ExpensesPage, IncomePage, MyFinancePage, SalaryPage } from './pages/FinancePages.tsx';
 import { BorrowingPage, CustomersPage, LendingPage } from './pages/LendingPages.tsx';
@@ -51,12 +52,21 @@ class ErrorBoundary extends React.Component<{ children: React.ReactNode }, { has
 
 const FinoraWorkspace: React.FC = () => {
   const { user, authLoading, page } = useApp();
+  const [startupDone, setStartupDone] = React.useState(false);
+
+  const handleStartupComplete = React.useCallback(() => {
+    setStartupDone(true);
+  }, []);
+
+  if (!startupDone) {
+    return <StartupScreen authLoading={authLoading} onComplete={handleStartupComplete} />;
+  }
 
   if (authLoading) {
     return (
       <div className="min-h-screen flex flex-col items-center justify-center bg-[var(--bg-canvas)] gap-4">
         <FinoraLogo size={42} />
-        <p className="text-xs text-[var(--text-muted)]">Loading FINOVITA…</p>
+        <p className="text-xs text-[var(--text-muted)]">Verifying session…</p>
       </div>
     );
   }

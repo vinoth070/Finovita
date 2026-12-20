@@ -10,6 +10,8 @@ interface HealthData {
   schemaTableCount?: number;
   schemaVersion?: string;
   appVersion?: string;
+  errorCode?: string;
+  hint?: string;
   lastSuccessfulSaveAt?: string | null;
   lastAuditEventAt?: string | null;
   totalTransactions?: number;
@@ -33,8 +35,20 @@ export const SystemHealthPage: React.FC = () => {
       const data = await apiGet<HealthData>('/api/v1/system-health');
       setHealth(data);
     } catch (err: any) {
-      setError(err?.message || 'Database connection unavailable. New financial changes cannot currently be confirmed as saved.');
-      setHealth({ backendStatus: 'online', databaseStatus: 'unavailable' });
+      let errorCode: string | undefined;
+      let hint: string | undefined;
+      let msg = err?.message || 'Database connection unavailable. New financial changes cannot currently be confirmed as saved.';
+      try {
+        const dbRes = await fetch('/api/health/database', { cache: 'no-store' });
+        const dbJson = await dbRes.json().catch(() => null);
+        if (dbJson?.errorCode) errorCode = dbJson.errorCode;
+        if (dbJson?.hint) hint = dbJson.hint;
+        if (dbJson?.message) msg = dbJson.message;
+      } catch {
+        // Keep primary error message
+      }
+      setError(hint ? `${msg} ${hint}` : msg);
+      setHealth({ backendStatus: 'online', databaseStatus: 'unavailable', errorCode, hint });
     } finally {
       setChecking(false);
     }
@@ -72,7 +86,7 @@ export const SystemHealthPage: React.FC = () => {
         <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-5 space-y-1">
           <p className="text-xs text-[var(--text-muted)] flex items-center gap-1.5"><Activity className="w-3.5 h-3.5" /> Backend API</p>
           <p className="text-lg font-bold text-emerald-600 dark:text-emerald-400">Online</p>
-          <p className="text-xs text-[var(--text-muted)] font-num">App v{health?.appVersion || '3.1.0'}</p>
+          <p className="text-xs text-[var(--text-muted)] font-num">App v{health?.appVersion || '3.3.0'}</p>
         </div>
 
         <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-5 space-y-1">
@@ -81,7 +95,11 @@ export const SystemHealthPage: React.FC = () => {
             {health?.databaseStatus === 'connected' ? 'Connected' : 'Unavailable'}
           </p>
           <p className="text-xs text-[var(--text-muted)] font-num">
-            {health?.databaseLatencyMs !== undefined ? `${health.databaseLatencyMs} ms latency · ${health.schemaTableCount} tables` : 'Ping failed'}
+            {health?.databaseLatencyMs !== undefined
+              ? `${health.databaseLatencyMs} ms latency${health.schemaTableCount ? ` · ${health.schemaTableCount} tables` : ''}`
+              : health?.errorCode
+                ? `Unavailable (${health.errorCode})`
+                : 'Ping failed'}
           </p>
         </div>
 

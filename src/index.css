@@ -87,8 +87,139 @@
   .budget-bar-fill,
   .budget-bar-fill::after,
   .budget-alert-dot-warn,
-  .budget-alert-dot-danger {
+  .budget-alert-dot-danger,
+  .finovita-startup-aura,
+  .finovita-startup-ring,
+  .finovita-startup-logo,
+  .finovita-startup-wordmark,
+  .finovita-startup-tagline,
+  .finovita-startup-loader-wrap,
+  .finovita-startup-loader-bar,
+  .finovita-startup-error {
     animation: none !important;
+    opacity: 1 !important;
+    transform: none !important;
   }
 }
 
+/* FINOVITA 4-Stage Animated Startup Screen */
+@keyframes finovitaLogoIn {
+  0% {
+    opacity: 0;
+    transform: scale(0.84) translateY(8px);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+  }
+}
+
+@keyframes finovitaRingPulse {
+  0%, 100% {
+    opacity: 0.42;
+    transform: scale(0.96);
+  }
+  50% {
+    opacity: 0.85;
+    transform: scale(1.1);
+  }
+}
+
+@keyframes finovitaAuraDrift {
+  0%, 100% {
+    opacity: 0.55;
+    transform: scale(1) translate3d(0, 0, 0);
+  }
+  50% {
+    opacity: 0.82;
+    transform: scale(1.08) translate3d(0, -6px, 0);
+  }
+}
+
+@keyframes finovitaTextRise {
+  0% {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes finovitaLoaderSlide {
+  0% {
+    transform: translateX(-110%);
+  }
+  100% {
+    transform: translateX(260%);
+  }
+}
+
+.finovita-startup-backdrop {
+  transition: opacity 0.38s cubic-bezier(0.22, 1, 0.36, 1),
+    transform 0.38s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.finovita-startup-exit {
+  opacity: 0;
+  transform: scale(1.025);
+  pointer-events: none;
+}
+
+.finovita-startup-aura {
+  position: absolute;
+  width: 34rem;
+  height: 34rem;
+  max-width: 92vw;
+  max-height: 92vw;
+  border-radius: 9999px;
+  background: radial-gradient(
+    circle,
+    color-mix(in srgb, var(--color-primary) 18%, transparent) 0%,
+    color-mix(in srgb, var(--color-secondary) 10%, transparent) 42%,
+    transparent 72%
+  );
+  filter: blur(28px);
+  animation: finovitaAuraDrift 4.4s ease-in-out infinite;
+}
+
+.finovita-startup-logo {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  animation: finovitaLogoIn 0.58s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.finovita-startup-ring {
+  position: absolute;
+  inset: -10px;
+  border-radius: 26px;
+  border: 1.5px solid color-mix(in srgb, var(--color-primary) 42%, transparent);
+  box-shadow: 0 0 28px color-mix(in srgb, var(--color-primary) 26%, transparent);
+  animation: finovitaRingPulse 2.6s ease-in-out infinite;
+}
+
+.finovita-startup-wordmark {
+  opacity: 0;
+  animation: finovitaTextRise 0.52s cubic-bezier(0.22, 1, 0.36, 1) 0.24s both;
+}
+
+.finovita-startup-tagline {
+  opacity: 0;
+  animation: finovitaTextRise 0.52s cubic-bezier(0.22, 1, 0.36, 1) 0.38s both;
+}
+
+.finovita-startup-loader-wrap {
+  opacity: 0;
+  animation: finovitaTextRise 0.45s cubic-bezier(0.22, 1, 0.36, 1) 0.5s both;
+}
+
+.finovita-startup-loader-bar {
+  background: linear-gradient(90deg, var(--color-primary), var(--color-secondary));
+  animation: finovitaLoaderSlide 1.35s cubic-bezier(0.45, 0.05, 0.55, 0.95) infinite;
+}
+
+.finovita-startup-error {
+  animation: finovitaTextRise 0.38s cubic-bezier(0.22, 1, 0.36, 1) both;
+}

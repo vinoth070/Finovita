@@ -4,8 +4,7 @@ import express from 'express';
 import cors from 'cors';
 import helmet from 'helmet';
 import rateLimit from 'express-rate-limit';
-import { sql } from 'drizzle-orm';
-import { db, isDbConfigured } from '../src/db/index.ts';
+import { isDbConfigured, pingDatabase } from '../src/db/index.ts';
 import { fail, handleDbError } from './utils/http.ts';
 import financeRoutes from './routes/finance.routes.ts';
 import lendingRoutes from './routes/lending.routes.ts';
@@ -60,43 +59,40 @@ export function createApiApp() {
     next();
   });
 
+  const getRuntimeEnv = () =>
+    process.env['VERCEL_ENV'] || process.env['NODE_ENV'] || 'development';
+
   // Genuine health check endpoint verifying PostgreSQL connectivity (no secrets leaked)
   const healthHandler = async (_req: express.Request, res: express.Response) => {
-    const started = Date.now();
     const configured = isDbConfigured();
-    let dbOk = false;
-    let latencyMs: number | null = null;
-    if (configured) {
-      try {
-        await db.execute(sql`SELECT 1 AS ok`);
-        dbOk = true;
-        latencyMs = Date.now() - started;
-      } catch (err) {
-        console.error('Health check DB ping failed:', err);
-      }
-    }
+    const ping = await pingDatabase(1);
+    const environment = getRuntimeEnv();
+    const status = ping.ok ? 200 : 503;
 
-    const status = dbOk ? 200 : 503;
     res.status(status).json({
-      success: dbOk,
+      success: ping.ok,
       data: {
-        status: dbOk ? 'ok' : 'degraded',
+        status: ping.ok ? 'ok' : 'degraded',
         service: 'FINOVITA',
-        version: '3.2.0',
+        version: '3.3.0',
+        environment,
         api: 'online',
         databaseConfigured: configured,
-        database: dbOk ? 'connected' : 'unavailable',
-        databaseLatencyMs: latencyMs,
+        databaseEnvSource: ping.envSource,
+        database: ping.ok ? 'connected' : 'unavailable',
+        databaseLatencyMs: ping.latencyMs,
+        ...(ping.errorCode ? { errorCode: ping.errorCode } : {}),
         timestamp: new Date().toISOString(),
         requestId: res.locals.requestId ?? null,
       },
-      ...(!dbOk
+      ...(!ping.ok
         ? {
             error: {
-              code: 'DB_UNAVAILABLE',
-              message: configured
-                ? 'Database connection unavailable. Financial saves cannot currently be confirmed.'
-                : 'Database environment variables are not configured on this deployment.',
+              code: ping.errorCode || 'DB_UNAVAILABLE',
+              message:
+                ping.message ||
+                'Database connection unavailable. Financial saves cannot currently be confirmed.',
+              hint: ping.hint,
               requestId: res.locals.requestId ?? null,
             },
           }
@@ -104,8 +100,45 @@ export function createApiApp() {
     });
   };
 
+  // Dedicated PostgreSQL connectivity endpoint (safe diagnostics, zero secrets)
+  const databaseHealthHandler = async (_req: express.Request, res: express.Response) => {
+    const ping = await pingDatabase(1);
+    const environment = getRuntimeEnv();
+    const status = ping.ok ? 200 : 503;
+
+    if (ping.ok) {
+      res.status(200).json({
+        status: 'ok',
+        success: true,
+        database: 'connected',
+        environment,
+        databaseEnvSource: ping.envSource,
+        latencyMs: ping.latencyMs,
+        timestamp: new Date().toISOString(),
+        requestId: res.locals.requestId ?? null,
+      });
+      return;
+    }
+
+    res.status(status).json({
+      status: 'error',
+      success: false,
+      database: 'unavailable',
+      environment,
+      databaseEnvSource: ping.envSource,
+      latencyMs: ping.latencyMs,
+      errorCode: ping.errorCode || 'DB_CONNECTION_FAILED',
+      message: ping.message || 'PostgreSQL database is currently unavailable.',
+      hint: ping.hint,
+      timestamp: new Date().toISOString(),
+      requestId: res.locals.requestId ?? null,
+    });
+  };
+
   app.get('/api/health', healthHandler);
   app.get('/api/v1/health', healthHandler);
+  app.get('/api/health/database', databaseHealthHandler);
+  app.get('/api/v1/health/database', databaseHealthHandler);
 
   // Rate limiting on financial API routes
   const apiLimiter = rateLimit({

@@ -1,8 +1,8 @@
 import type { Request, Response, NextFunction } from 'express';
 import type { DecodedIdToken } from 'firebase-admin/auth';
 import { eq } from 'drizzle-orm';
-import { adminAuth } from '../lib/firebase-admin.ts';
-import { db } from '../db/index.ts';
+import { adminAuth, getAdminAuth } from '../lib/firebase-admin.ts';
+import { db, classifyDbError } from '../db/index.ts';
 import { categories, userPreferences, users } from '../db/schema.ts';
 
 export interface AuthRequest extends Request {
@@ -102,16 +102,45 @@ export const requireAuth = async (
     return;
   }
 
+  const verifier = adminAuth || getAdminAuth();
+  if (!verifier) {
+    res.status(503).json({
+      success: false,
+      error: {
+        code: 'AUTH_NOT_CONFIGURED',
+        message: 'Authentication service is not configured on this deployment.',
+      },
+    });
+    return;
+  }
+
+  let decoded: DecodedIdToken;
   try {
-    const decoded = await adminAuth.verifyIdToken(token);
+    decoded = await verifier.verifyIdToken(token);
+  } catch (error) {
+    console.error('Auth verification error:', (error as { code?: string })?.code || 'invalid_token');
+    res.status(401).json({
+      success: false,
+      error: { code: 'INVALID_TOKEN', message: 'Invalid or expired session token' },
+    });
+    return;
+  }
+
+  try {
     req.user = decoded;
     req.dbUserId = await ensureDbUser(decoded);
     next();
   } catch (error) {
-    console.error('Auth verification error:', error);
-    res.status(401).json({
+    const classified = classifyDbError(error);
+    console.error(`Auth DB sync error [${classified.errorCode}]:`, classified.message);
+    res.status(classified.httpStatus).json({
       success: false,
-      error: { code: 'INVALID_TOKEN', message: 'Invalid or expired session token' },
+      error: {
+        code: classified.errorCode,
+        message: `${classified.message} Your changes have not been confirmed as saved.`,
+        hint: classified.hint,
+        requestId: res.locals?.requestId ?? null,
+      },
     });
   }
 };

@@ -5,7 +5,7 @@
   "functions": {
     "api/index.ts": {
       "maxDuration": 15,
-      "includeFiles": "firebase-applet-config.json"
+      "includeFiles": "{firebase-applet-config.json,server/**,src/db/**,src/lib/**,src/middleware/**}"
     }
   },
   "headers": [
@@ -31,7 +31,8 @@
     }
   ],
   "rewrites": [
-    { "source": "/api/(.*)", "destination": "/api/index" },
-    { "source": "/((?!api/|assets/|sw\\.js|manifest\\.webmanifest|icon\\.svg|pwa-.*\\.png|apple-touch-icon\\.png|workbox-.*\\.js).*)", "destination": "/index.html" }
+    { "source": "/api", "destination": "/api/index" },
+    { "source": "/api/(.*)", "destination": "/api/index?__path=$1" },
+    { "source": "/((?!api(?:/|$)|assets/|sw\\.js|manifest\\.webmanifest|icon\\.svg|pwa-.*\\.png|apple-touch-icon\\.png|workbox-.*\\.js).*)", "destination": "/index.html" }
   ]
 }
