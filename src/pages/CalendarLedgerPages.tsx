@@ -266,7 +266,7 @@ export const TransactionsPage: React.FC = () => {
         subtitle={`${t('moneyIn')}: ${formatMoney(data?.moneyIn ?? 0, sym)} · ${t('moneyOut')}: ${formatMoney(data?.moneyOut ?? 0, sym)} · ${t('netCashFlow')}: ${formatMoney(data?.netCashFlow ?? 0, sym)}`}
         actions={
           <button
-            onClick={() => downloadCSV(`finora-ledger-${getTodayIST()}.csv`, ['ID', 'Date', 'Time', 'Type', 'Category', 'Description', 'Direction', 'Amount', 'Method', 'Status'], rows.map((r) => [r.txnCode, r.txnDate, r.txnTime, r.txnType, r.category, r.description, r.direction, r.amount, r.paymentMethod, r.status]))}
+            onClick={() => downloadCSV(`finovita-ledger-${getTodayIST()}.csv`, ['ID', 'Date', 'Time', 'Type', 'Category', 'Description', 'Direction', 'Amount', 'Method', 'Status'], rows.map((r) => [r.txnCode, r.txnDate, r.txnTime, r.txnType, r.category, r.description, r.direction, r.amount, r.paymentMethod, r.status]))}
             className={secondaryBtnCls}
           >
             <Download className="w-4 h-4" />

@@ -5,7 +5,7 @@ import { signInWithGoogle } from '../lib/firebase.ts';
 import { useTheme } from '../theme/ThemeProvider.tsx';
 import { THEME_LIST } from '../theme/theme.config.ts';
 import { FinoraLogo } from './FinoraLogo.tsx';
-import { FinoraHero3D } from './FinoraHero3D.tsx';
+import { FinovitaHeroVisual } from './FinovitaHeroVisual.tsx';
 import { PWAInstallButton } from './PWAInstallButton.tsx';
 
 export const AuthGate: React.FC = () => {
@@ -121,9 +121,9 @@ export const AuthGate: React.FC = () => {
           </div>
         </div>
 
-        {/* 3D Interactive Vault Globe */}
-        <div className="relative h-[340px] sm:h-[440px] lg:h-[500px] rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] overflow-hidden flex items-center justify-center">
-          <FinoraHero3D />
+        {/* Theme-adaptive Financial Ledger Visual */}
+        <div className="relative min-h-[360px] sm:min-h-[430px] lg:min-h-[480px] rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] overflow-hidden flex items-center justify-center">
+          <FinovitaHeroVisual />
         </div>
       </main>
     </div>

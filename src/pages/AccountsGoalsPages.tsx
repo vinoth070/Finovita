@@ -429,7 +429,7 @@ export const AccountsPage: React.FC = () => {
 
 export const GoalsPage: React.FC = () => {
   const { i18n } = useTranslation(['common']);
-  const { apiGet, apiPost, apiDelete, showToast, triggerRefresh, prefs, refreshKey, newIdempotencyKey } = useApp();
+  const { apiGet, apiPost, apiDelete, showToast, triggerRefresh, prefs, refreshKey, pageParams, newIdempotencyKey } = useApp();
   const [goals, setGoals] = useState<GoalRec[]>([]);
   const [createOpen, setCreateOpen] = useState(false);
   const [contribGoal, setContribGoal] = useState<GoalRec | null>(null);
@@ -447,6 +447,9 @@ export const GoalsPage: React.FC = () => {
   };
 
   useEffect(() => { void load(); /* eslint-disable-next-line */ }, [refreshKey]);
+  useEffect(() => {
+    if (pageParams?.openNew) setCreateOpen(true);
+  }, [pageParams?.openNew]);
 
   const submitGoal = async (e: React.FormEvent) => {
     e.preventDefault();

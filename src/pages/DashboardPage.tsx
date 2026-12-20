@@ -18,7 +18,7 @@ import { useTranslation } from 'react-i18next';
 import { useApp, type NavPage } from '../contexts/AppContext.tsx';
 import { useTheme } from '../theme/ThemeProvider.tsx';
 import { ClockWidget } from '../components/ClockWidget.tsx';
-import { FinoraHero3D } from '../components/FinoraHero3D.tsx';
+import { FinovitaHeroVisual } from '../components/FinovitaHeroVisual.tsx';
 import { ProgressRing, secondaryBtnCls } from '../components/UI.tsx';
 import { formatDisplayDate, formatMoney, formatMoneyCompact } from '../utils/format.ts';
 
@@ -220,10 +220,12 @@ export const DashboardPage: React.FC = () => {
           </div>
         </div>
 
-        {/* 3D Interactive Vault Emblem Card */}
-        <div className="hidden lg:flex flex-col rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4 overflow-hidden">
-          <div className="flex items-center justify-between px-1 mb-1">
-            <span className="text-xs font-semibold text-[var(--text-secondary)]">FINORA 3D</span>
+        {/* Live Financial Health & Ledger Snapshot Card */}
+        <div className="flex flex-col rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-5 overflow-hidden">
+          <div className="flex items-center justify-between mb-3">
+            <span className="text-xs font-semibold text-[var(--text-secondary)]">
+              {i18n.language === 'ta' ? 'நிதி சுருக்கம்' : 'FINOVITA Snapshot'}
+            </span>
             <button
               onClick={() => navigate('analytics')}
               className="text-xs font-medium text-[var(--color-primary)] hover:underline cursor-pointer"
@@ -231,8 +233,22 @@ export const DashboardPage: React.FC = () => {
               {t('common:nav.analytics')}
             </button>
           </div>
-          <div className="flex-1 min-h-[240px]">
-            <FinoraHero3D compact />
+          <div className="flex-1">
+            <FinovitaHeroVisual
+              compact
+              currencySymbol={sym}
+              live={{
+                netCashFlow: s?.netCashFlow,
+                totalIncome: s?.totalIncome,
+                totalExpenses: s?.totalExpenses,
+                outstandingReceivables: s?.outstandingReceivables,
+                outstandingPayables: s?.outstandingPayables,
+                interestEarned: s?.interestEarned,
+                collectionPerformance: s?.collectionPerformance,
+              }}
+              onOpenGoals={() => navigate('goals')}
+              onOpenLedger={() => navigate('dateHistory')}
+            />
           </div>
         </div>
       </div>

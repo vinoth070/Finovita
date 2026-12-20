@@ -1,5 +1,6 @@
-import React from 'react';
+import React, { useEffect } from 'react';
 import { X } from 'lucide-react';
+import { useApp } from '../contexts/AppContext.tsx';
 
 export const Modal: React.FC<{
   open: boolean;
@@ -8,6 +9,16 @@ export const Modal: React.FC<{
   children: React.ReactNode;
   maxWidth?: string;
 }> = ({ open, onClose, title, children, maxWidth = 'max-w-xl' }) => {
+  const { registerBackHandler } = useApp();
+
+  useEffect(() => {
+    if (!open) return;
+    return registerBackHandler(() => {
+      onClose();
+      return true;
+    });
+  }, [open, onClose, registerBackHandler]);
+
   if (!open) return null;
   return (
     <div

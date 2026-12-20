@@ -43,7 +43,7 @@
 │   ├── hooks/
 │   │   ├── useDraftAutosave.ts        # Temporary local draft recovery + beforeunload guard
 │   │   └── usePWAInstall.ts           # Installable PWA prompt & iOS Safari guide
-│   ├── components/                    # AppShell, AuthGate, FinoraHero3D, RecordHistoryModal, ConflictResolutionModal
+│   ├── components/                    # AppShell, AuthGate, FinovitaHeroVisual, PWAInstallButton, RecordHistoryModal, ConflictResolutionModal
 │   ├── pages/                         # Dashboard, Finance, Accounts/Goals, Lending, Collections, DateHistory, Analytics, Reports, Data/Backup, SystemHealth, Settings
 │   ├── locales/{en,ta}/               # Complete English & Tamil i18n namespaces
 │   └── theme/                         # 4 accent themes × light/dark/system tokens

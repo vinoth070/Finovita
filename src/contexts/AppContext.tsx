@@ -1,4 +1,4 @@
-import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import { onAuthStateChanged, type User } from 'firebase/auth';
 import { useTranslation } from 'react-i18next';
 import { auth, authFetch } from '../lib/firebase.ts';
@@ -27,6 +27,35 @@ export type NavPage =
   | 'data'
   | 'systemHealth'
   | 'settings';
+
+const VALID_PAGES = new Set<NavPage>([
+  'dashboard',
+  'finance',
+  'accounts',
+  'expenses',
+  'income',
+  'salary',
+  'goals',
+  'lending',
+  'borrowing',
+  'receivables',
+  'customers',
+  'collections',
+  'transactions',
+  'calendar',
+  'dateHistory',
+  'analytics',
+  'reports',
+  'data',
+  'systemHealth',
+  'settings',
+]);
+
+function readInitialPageFromHash(): NavPage {
+  if (typeof window === 'undefined') return 'dashboard';
+  const raw = window.location.hash.replace(/^#\/?/, '').split('?')[0] as NavPage;
+  return VALID_PAGES.has(raw) ? raw : 'dashboard';
+}
 
 export type SaveStatus =
   | 'idle'
@@ -71,6 +100,8 @@ interface AppContextValue {
   page: NavPage;
   pageParams: Record<string, any>;
   navigate: (nextPage: NavPage, params?: Record<string, any>) => void;
+  goBack: () => void;
+  registerBackHandler: (handler: () => boolean) => () => void;
   prefs: PreferencesData;
   updatePrefs: (patch: Partial<PreferencesData>) => Promise<void>;
   refreshKey: number;
@@ -93,18 +124,46 @@ interface AppContextValue {
 
 const AppContext = createContext<AppContextValue | null>(null);
 
+function classifyHttpError(status: number, path: string, method: string, serverCode?: string, serverMsg?: string): string {
+  if (status === 400) return serverMsg || 'Invalid request. Please check your entered values.';
+  if (status === 401) return 'Your session has expired. Please sign in again.';
+  if (status === 403) return serverMsg || 'You do not have permission to perform this action.';
+  if (status === 404) {
+    if (serverCode === 'API_ENDPOINT_NOT_FOUND') {
+      console.error(`Missing API endpoint: ${method} ${path}`);
+      return `Service route unavailable (${method} ${path.split('?')[0]}). Please contact support or verify deployment.`;
+    }
+    if (serverCode === 'NOT_FOUND') {
+      return serverMsg || 'The requested financial record could not be found.';
+    }
+    console.error(`HTTP 404 received for ${method} ${path} (likely missing backend route or rewrite).`);
+    return `Backend endpoint unavailable (${method} ${path.split('?')[0]}). Please check server deployment.`;
+  }
+  if (status === 409) return serverMsg || 'A conflict occurred with a newer version of this record.';
+  if (status === 422) return serverMsg || 'Validation failed. Please review the highlighted fields.';
+  if (status === 429) return 'Too many requests. Please wait a moment and try again.';
+  if (status === 502 || status === 503) return serverMsg || 'Backend database service is temporarily unavailable. Your changes were not confirmed as saved.';
+  if (status >= 500) return serverMsg || 'A server error occurred. Your changes were not confirmed as saved.';
+  return serverMsg || `Unexpected response (${status}) for ${method} ${path.split('?')[0]}.`;
+}
+
 export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const { i18n } = useTranslation();
   const { setTheme, setAppearance } = useTheme();
   const [user, setUser] = useState<User | null>(null);
   const [authLoading, setAuthLoading] = useState(true);
-  const [page, setPage] = useState<NavPage>('dashboard');
+  const [page, setPage] = useState<NavPage>(() => readInitialPageFromHash());
   const [pageParams, setPageParams] = useState<Record<string, any>>({});
   const [refreshKey, setRefreshKey] = useState(0);
   const [toast, setToast] = useState<ToastMessage | null>(null);
   const [unreadCount, setUnreadCount] = useState(0);
 
-  // Authoritative save verification state (never shows Saved before backend confirms!)
+  // Stack of LIFO back-handlers (modals/drawers) so Android Back closes modals before navigating!
+  const backHandlersRef = useRef<Array<() => boolean>>([]);
+  const navStackRef = useRef<NavPage[]>([readInitialPageFromHash()]);
+  const lastRootBackRef = useRef<number>(0);
+
+  // Authoritative save verification state
   const [saveStatus, setSaveStatus] = useState<SaveStatus>(
     typeof navigator !== 'undefined' && !navigator.onLine ? 'offline' : 'idle'
   );
@@ -138,18 +197,107 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setToast({ id, text, tone });
     window.setTimeout(() => {
       setToast((prev) => (prev?.id === id ? null : prev));
-    }, 3600);
+    }, 3400);
   }, []);
 
   const triggerRefresh = useCallback(() => {
     setRefreshKey((k) => k + 1);
   }, []);
 
+  const registerBackHandler = useCallback((handler: () => boolean) => {
+    backHandlersRef.current.push(handler);
+    return () => {
+      const idx = backHandlersRef.current.lastIndexOf(handler);
+      if (idx !== -1) backHandlersRef.current.splice(idx, 1);
+    };
+  }, []);
+
+  // Initialize history state once on mount so mobile Back never immediately exits
+  useEffect(() => {
+    const initial = readInitialPageFromHash();
+    if (!window.history.state || !window.history.state.finovitaPage) {
+      // Seed a root guard entry so Back from dashboard can show "Press Back again to exit"
+      window.history.replaceState({ finovitaGuard: true, finovitaPage: 'dashboard' }, '', '#dashboard');
+      if (initial !== 'dashboard') {
+        window.history.pushState({ finovitaPage: initial }, '', `#${initial}`);
+      } else {
+        window.history.pushState({ finovitaPage: 'dashboard' }, '', '#dashboard');
+      }
+    }
+  }, []);
+
+  // Handle hardware / browser Back button (popstate)
+  useEffect(() => {
+    const onPopState = (e: PopStateEvent) => {
+      // 1. Give topmost open modal/drawer first crack at Back
+      while (backHandlersRef.current.length > 0) {
+        const top = backHandlersRef.current[backHandlersRef.current.length - 1];
+        if (top()) {
+          // Restore the history entry so closing a modal doesn't navigate away from the page
+          const curPage = navStackRef.current[navStackRef.current.length - 1] || 'dashboard';
+          window.history.pushState({ finovitaPage: curPage }, '', `#${curPage}`);
+          return;
+        }
+        backHandlersRef.current.pop();
+      }
+
+      const statePage = (e.state?.finovitaPage as NavPage | undefined) || readInitialPageFromHash();
+      const isGuard = Boolean(e.state?.finovitaGuard);
+
+      // 2. Popping onto the root guard from dashboard -> double-back-to-exit warning
+      if (isGuard && navStackRef.current.length <= 1) {
+        const now = Date.now();
+        if (now - lastRootBackRef.current < 2200) {
+          // Allow normal browser/OS exit on second press
+          window.history.back();
+          return;
+        }
+        lastRootBackRef.current = now;
+        window.history.pushState({ finovitaPage: 'dashboard' }, '', '#dashboard');
+        showToast(
+          i18n.language === 'ta'
+            ? 'வெளியேற மீண்டும் Back அழுத்தவும்.'
+            : 'Press Back again to exit FINOVITA.',
+          'info'
+        );
+        return;
+      }
+
+      // 3. Normal in-app back navigation
+      const target = VALID_PAGES.has(statePage) ? statePage : 'dashboard';
+      if (navStackRef.current.length > 1) {
+        navStackRef.current.pop();
+      } else {
+        navStackRef.current = [target];
+      }
+      setPage(target);
+      setPageParams({});
+      window.scrollTo({ top: 0, behavior: 'auto' });
+    };
+
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, [showToast, i18n.language]);
+
   const navigate = useCallback((nextPage: NavPage, params: Record<string, any> = {}) => {
+    const current = navStackRef.current[navStackRef.current.length - 1];
+    if (nextPage !== current) {
+      navStackRef.current.push(nextPage);
+      if (navStackRef.current.length > 40) navStackRef.current.shift();
+      window.history.pushState({ finovitaPage: nextPage }, '', `#${nextPage}`);
+    }
     setPage(nextPage);
     setPageParams(params);
     window.scrollTo({ top: 0, behavior: 'smooth' });
   }, []);
+
+  const goBack = useCallback(() => {
+    if (navStackRef.current.length > 1) {
+      window.history.back();
+    } else {
+      navigate('dashboard');
+    }
+  }, [navigate]);
 
   const newIdempotencyKey = useCallback((prefix = 'op') => {
     const rand = typeof crypto !== 'undefined' && crypto.randomUUID
@@ -158,8 +306,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return `${prefix}_${rand}`;
   }, []);
 
-  const parseResponse = useCallback(async (res: Response, isWrite: boolean) => {
-    const json = await res.json().catch(() => null);
+  const parseResponse = useCallback(async (res: Response, path: string, method: string, isWrite: boolean) => {
+    const contentType = res.headers.get('content-type') || '';
+    const isJson = contentType.includes('application/json');
+    const json = isJson ? await res.json().catch(() => null) : null;
     const reqId = json?.requestId || json?.error?.requestId || res.headers.get('X-Request-Id');
     if (reqId) setLastRequestId(reqId);
 
@@ -171,8 +321,18 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       throw new ApiConflictError(json.error.message || 'Version conflict detected', json.error.latestRecord, reqId);
     }
 
+    // Guard against HTML SPA fallback accidentally answering an /api/* request
+    if (res.ok && !isJson) {
+      const msg = `Unexpected HTML response for ${method} ${path.split('?')[0]}. Check API routing/rewrites.`;
+      if (isWrite) {
+        setSaveStatus('failed');
+        setLastSaveError(msg);
+      }
+      throw new Error(msg);
+    }
+
     if (!res.ok || (json && json.success === false)) {
-      const msg = json?.error?.message || `Request failed (${res.status})`;
+      const msg = classifyHttpError(res.status, path, method, json?.error?.code, json?.error?.message);
       if (isWrite) {
         setSaveStatus(!navigator.onLine ? 'offline' : 'failed');
         setLastSaveError(msg);
@@ -189,10 +349,28 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return json?.data;
   }, []);
 
+  const fetchWithTimeout = useCallback(async (path: string, init: RequestInit, timeoutMs = 20000) => {
+    const ctrl = new AbortController();
+    const timer = window.setTimeout(() => ctrl.abort(), timeoutMs);
+    try {
+      return await authFetch(path, { ...init, signal: ctrl.signal });
+    } catch (err: any) {
+      if (err?.name === 'AbortError') {
+        throw new Error('Request timed out. The server may still be processing — verify before retrying.');
+      }
+      if (typeof navigator !== 'undefined' && !navigator.onLine) {
+        throw new Error('You are offline. Connect to the internet and retry.');
+      }
+      throw err;
+    } finally {
+      window.clearTimeout(timer);
+    }
+  }, []);
+
   const apiGet = useCallback(async <T = any>(path: string): Promise<T> => {
-    const res = await authFetch(path);
-    return (await parseResponse(res, false)) as T;
-  }, [parseResponse]);
+    const res = await fetchWithTimeout(path, { method: 'GET' });
+    return (await parseResponse(res, path, 'GET', false)) as T;
+  }, [fetchWithTimeout, parseResponse]);
 
   const apiPost = useCallback(async <T = any>(path: string, body?: any, headers?: Record<string, string>): Promise<T> => {
     if (typeof navigator !== 'undefined' && !navigator.onLine) {
@@ -202,12 +380,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setSaveStatus('saving');
     setLastSaveError(null);
     try {
-      const res = await authFetch(path, {
+      const res = await fetchWithTimeout(path, {
         method: 'POST',
         headers,
         body: body !== undefined ? JSON.stringify(body) : undefined,
       });
-      return (await parseResponse(res, true)) as T;
+      return (await parseResponse(res, path, 'POST', true)) as T;
     } catch (err: any) {
       if (!(err instanceof ApiConflictError)) {
         setSaveStatus(!navigator.onLine ? 'offline' : 'failed');
@@ -215,7 +393,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }
       throw err;
     }
-  }, [parseResponse]);
+  }, [fetchWithTimeout, parseResponse]);
 
   const apiPut = useCallback(async <T = any>(path: string, body?: any, headers?: Record<string, string>): Promise<T> => {
     if (typeof navigator !== 'undefined' && !navigator.onLine) {
@@ -225,12 +403,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setSaveStatus('saving');
     setLastSaveError(null);
     try {
-      const res = await authFetch(path, {
+      const res = await fetchWithTimeout(path, {
         method: 'PUT',
         headers,
         body: body !== undefined ? JSON.stringify(body) : undefined,
       });
-      return (await parseResponse(res, true)) as T;
+      return (await parseResponse(res, path, 'PUT', true)) as T;
     } catch (err: any) {
       if (!(err instanceof ApiConflictError)) {
         setSaveStatus(!navigator.onLine ? 'offline' : 'failed');
@@ -238,7 +416,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }
       throw err;
     }
-  }, [parseResponse]);
+  }, [fetchWithTimeout, parseResponse]);
 
   const apiDelete = useCallback(async <T = any>(path: string): Promise<T> => {
     if (typeof navigator !== 'undefined' && !navigator.onLine) {
@@ -247,22 +425,22 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
     setSaveStatus('saving');
     try {
-      const res = await authFetch(path, { method: 'DELETE' });
-      return (await parseResponse(res, true)) as T;
+      const res = await fetchWithTimeout(path, { method: 'DELETE' });
+      return (await parseResponse(res, path, 'DELETE', true)) as T;
     } catch (err: any) {
       setSaveStatus(!navigator.onLine ? 'offline' : 'failed');
       setLastSaveError(err?.message || 'Action failed');
       throw err;
     }
-  }, [parseResponse]);
+  }, [fetchWithTimeout, parseResponse]);
 
   const refreshNotifications = useCallback(async () => {
     if (!auth.currentUser) return;
     try {
       const rows = await apiGet<Array<{ isRead: boolean }>>('/api/v1/notifications');
       setUnreadCount((rows ?? []).filter((r) => !r.isRead).length);
-    } catch {
-      // ignore quietly on background poll
+    } catch (err) {
+      console.warn('Background notifications fetch failed:', err);
     }
   }, [apiGet]);
 
@@ -290,8 +468,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             }
           }
           void refreshNotifications();
-        } catch (err) {
+        } catch (err: any) {
           console.error('Failed to sync user preferences:', err);
+          showToast(err?.message || 'Could not reach backend server.', 'error');
         }
       }
     });
@@ -320,6 +499,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         page,
         pageParams,
         navigate,
+        goBack,
+        registerBackHandler,
         prefs,
         updatePrefs,
         refreshKey,

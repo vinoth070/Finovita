@@ -850,7 +850,7 @@ router.get('/data/export', async (req: AuthRequest, res) => {
   try {
     const snapshot = await collectUserSnapshot(req.dbUserId!);
     res.setHeader('Content-Type', 'application/json');
-    res.setHeader('Content-Disposition', `attachment; filename="finora-export-${todayInTimezone()}.json"`);
+    res.setHeader('Content-Disposition', `attachment; filename="finovita-export-${todayInTimezone()}.json"`);
     res.send(JSON.stringify(snapshot, null, 2));
   } catch (err) {
     console.error('GET /data/export failed:', err);

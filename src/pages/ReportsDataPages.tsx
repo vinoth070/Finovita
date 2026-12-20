@@ -46,7 +46,7 @@ export const ReportsPage: React.FC = () => {
     if (!report?.rows?.length) return;
     const keys = Object.keys(report.rows[0]).slice(0, 10);
     downloadCSV(
-      `finora-${reportType}-${from}-to-${to}.csv`,
+      `finovita-${reportType}-${from}-to-${to}.csv`,
       keys,
       report.rows.map((r: any) => keys.map((k) => r[k]))
     );
@@ -196,7 +196,7 @@ export const DataBackupPage: React.FC = () => {
         subtitle={t('reports:dataSubtitle')}
         actions={
           <>
-            <button onClick={() => void downloadWithAuth('/api/v1/data/export', `finora-export-${getTodayIST()}.json`)} className={secondaryBtnCls}>
+            <button onClick={() => void downloadWithAuth('/api/v1/data/export', `finovita-export-${getTodayIST()}.json`)} className={secondaryBtnCls}>
               <Download className="w-4 h-4" />
               {t('reports:exportAll')}
             </button>

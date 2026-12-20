@@ -43,7 +43,7 @@ import { logOut } from '../lib/firebase.ts';
 import { FinoraLogo } from './FinoraLogo.tsx';
 import { GlobalSearchModal } from './GlobalSearchModal.tsx';
 import { NotificationsDrawer } from './NotificationsDrawer.tsx';
-import { OfflineIndicator } from './PWAInstallButton.tsx';
+import { OfflineIndicator, PWAInstallButton } from './PWAInstallButton.tsx';
 
 interface NavItem {
   key: NavPage;
@@ -77,13 +77,31 @@ const NAV_ITEMS: NavItem[] = [
 
 export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const { t, i18n } = useTranslation('common');
-  const { page, navigate, user, toast, unreadCount, updatePrefs, saveStatus, lastSavedAt, lastSaveError } = useApp();
+  const { page, navigate, user, toast, unreadCount, updatePrefs, saveStatus, lastSavedAt, lastSaveError, registerBackHandler } = useApp();
   const { resolvedAppearance, setAppearance } = useTheme();
   const [collapsed, setCollapsed] = useState(false);
   const [mobileDrawer, setMobileDrawer] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
   const [notifOpen, setNotifOpen] = useState(false);
   const [quickOpen, setQuickOpen] = useState(false);
+
+  // Close mobile drawer on hardware Back before navigating
+  useEffect(() => {
+    if (!mobileDrawer) return;
+    return registerBackHandler(() => {
+      setMobileDrawer(false);
+      return true;
+    });
+  }, [mobileDrawer, registerBackHandler]);
+
+  // Close quick actions popover on hardware Back
+  useEffect(() => {
+    if (!quickOpen) return;
+    return registerBackHandler(() => {
+      setQuickOpen(false);
+      return true;
+    });
+  }, [quickOpen, registerBackHandler]);
 
   // Desktop Cmd/Ctrl+K shortcut for Global Search
   useEffect(() => {
@@ -113,13 +131,14 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
   const quickActions: Array<{ label: string; target: NavPage; openModal?: boolean }> = [
     { label: t('quickActions.addExpense'), target: 'expenses', openModal: true },
     { label: t('quickActions.addIncome'), target: 'income', openModal: true },
+    { label: i18n.language === 'ta' ? 'புதிய நிதி இலக்கு' : 'New Financial Goal', target: 'goals', openModal: true },
     { label: t('quickActions.addCustomer'), target: 'customers', openModal: true },
     { label: t('quickActions.giveMoney'), target: 'lending', openModal: true },
     { label: t('quickActions.borrowMoney'), target: 'borrowing', openModal: true },
     { label: t('quickActions.receivePayment'), target: 'collections' },
     { label: t('quickActions.makePayment'), target: 'borrowing' },
     { label: t('quickActions.addSalary'), target: 'salary', openModal: true },
-    { label: t('quickActions.viewDailyRecords'), target: 'calendar' },
+    { label: t('quickActions.viewDailyRecords'), target: 'dateHistory' },
   ];
 
   return (
@@ -322,7 +341,8 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
                 );
               })}
             </nav>
-            <div className="p-3 border-t border-[var(--border-subtle)]">
+            <div className="p-3 border-t border-[var(--border-subtle)] space-y-2">
+              <PWAInstallButton fullWidth showInstalledBadge />
               <button
                 onClick={() => void logOut()}
                 className="w-full flex items-center gap-3 rounded-lg px-3 py-3 text-sm font-medium text-[var(--color-out)] min-h-[44px]"

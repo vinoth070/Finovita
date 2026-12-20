@@ -180,7 +180,7 @@ export const SettingsPage: React.FC = () => {
             {isInstalled ? t('settings:alreadyInstalled') : t('settings:pwaDesc')}
           </p>
         </div>
-        <PWAInstallButton />
+        <PWAInstallButton showInstalledBadge />
       </section>
     </div>
   );
