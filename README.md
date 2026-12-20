@@ -1,11 +1,16 @@
-<div align="center">
+# FINOVITA
 
-<img width="1200" height="475" alt="GHBanner" src="https://github.com/user-attachments/assets/0aa67016-6eaf-458a-adb2-6e31a0763ed6" />
+**Smarter Money. Better Living.**
 
-  <h1>Built with AI Studio</h2>
+FINOVITA is a data-first personal finance, accounts, goals, lending, borrowing, accounting, and analytics platform backed by persistent PostgreSQL storage, balanced double-entry ledgering, optimistic concurrency control, append-only version history, and full English/Tamil localization.
 
-  <p>The fastest path from prompt to production with Gemini.</p>
+## Quick Start (Local Development)
 
-  <a href="https://aistudio.google.com/apps">Start building</a>
+1. Install dependencies: `npm install`
+2. Configure environment variables using `.env.example` (never commit secrets).
+3. Push PostgreSQL schema: `npx drizzle-kit push --config=src/db/drizzle.config.ts`
+4. Start the full-stack server: `npm run dev`
+5. Run type checks: `npm run lint`
+6. Build production frontend: `npm run build`
 
-</div>
+See `docs/DEPLOYMENT_AND_RECOVERY.md` for architecture notes, free-tier limitations, Vercel + Neon migration guidance, and the 10-step backup restoration procedure.

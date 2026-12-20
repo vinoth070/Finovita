@@ -1,0 +1,19 @@
+{
+  "title": "Settings & Personalization",
+  "subtitle": "Customize color themes, appearance, language, date format, and currency.",
+  "colorTheme": "Accent Color Theme",
+  "appearance": "Appearance Mode",
+  "light": "Light",
+  "dark": "Dark",
+  "system": "System",
+  "language": "Interface Language",
+  "dateFormat": "Date Format",
+  "currency": "Currency",
+  "timezone": "Timezone",
+  "livePreview": "Live Theme Preview",
+  "sampleBalance": "Sample Portfolio Balance",
+  "saved": "Preferences saved to database.",
+  "pwaTitle": "Install FINORA App",
+  "pwaDesc": "Install FINORA on your phone or desktop for fast standalone access.",
+  "alreadyInstalled": "FINORA is installed as a standalone app."
+}

@@ -1,0 +1,6 @@
+{
+  "name": "FINORA",
+  "description": "Your Complete Financial World. One Intelligent Platform. Full-stack personal finance, lending, borrowing, interest calculation, collection scheduling, and analytics ecosystem.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

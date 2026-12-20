@@ -1,0 +1,28 @@
+{
+  "title": "Financial Analytics & Forecasting",
+  "subtitle": "Real database trends, distributions, interest performance, and 3-month projections.",
+  "insightsTitle": "Plain-Language Insights",
+  "forecastTitle": "3-Month Cash Flow Forecast",
+  "forecastNote": "Estimated values are projected from trailing 3-month actuals and active payment schedules. They are not confirmed transactions.",
+  "actual": "Actual",
+  "scheduled": "Scheduled",
+  "estimated": "Estimated",
+  "forecastRange": "Range",
+  "incomeVsExpense": "Income & Revenue vs Expenses",
+  "cashFlowTrend": "Monthly Cash Flow Trend",
+  "expenseDonut": "Expense Category Distribution",
+  "incomeSources": "Income Source Breakdown",
+  "customerOutstanding": "Customer Outstanding Balances",
+  "collectionAndInterest": "Collections & Interest Earned",
+  "savingsGrowth": "Cumulative Savings Growth",
+  "tabs": {
+    "overall": "Overall",
+    "cashflow": "Cash Flow",
+    "expense": "Expenses",
+    "income": "Income",
+    "lending": "Lending",
+    "borrowing": "Borrowing",
+    "interest": "Interest",
+    "forecast": "Forecast"
+  }
+}
