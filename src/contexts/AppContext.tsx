@@ -116,6 +116,7 @@ interface AppContextValue {
   apiGet: <T = any>(path: string) => Promise<T>;
   apiPost: <T = any>(path: string, body?: any, headers?: Record<string, string>, options?: { trackSaveStatus?: boolean }) => Promise<T>;
   apiPut: <T = any>(path: string, body?: any, headers?: Record<string, string>) => Promise<T>;
+  apiPatch: <T = any>(path: string, body?: any, headers?: Record<string, string>) => Promise<T>;
   apiDelete: <T = any>(path: string) => Promise<T>;
   newIdempotencyKey: (prefix?: string) => string;
   unreadCount: number;
@@ -426,6 +427,29 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   }, [fetchWithTimeout, parseResponse]);
 
+  const apiPatch = useCallback(async <T = any>(path: string, body?: any, headers?: Record<string, string>): Promise<T> => {
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      setSaveStatus('offline');
+      throw new Error('Offline — cannot confirm update until connection is restored.');
+    }
+    setSaveStatus('saving');
+    setLastSaveError(null);
+    try {
+      const res = await fetchWithTimeout(path, {
+        method: 'PATCH',
+        headers,
+        body: body !== undefined ? JSON.stringify(body) : undefined,
+      });
+      return (await parseResponse(res, path, 'PATCH', true)) as T;
+    } catch (err: any) {
+      if (!(err instanceof ApiConflictError)) {
+        setSaveStatus(!navigator.onLine ? 'offline' : 'failed');
+        setLastSaveError(err?.message || 'Update failed');
+      }
+      throw err;
+    }
+  }, [fetchWithTimeout, parseResponse]);
+
   const apiDelete = useCallback(async <T = any>(path: string): Promise<T> => {
     if (typeof navigator !== 'undefined' && !navigator.onLine) {
       setSaveStatus('offline');
@@ -523,6 +547,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         apiGet,
         apiPost,
         apiPut,
+        apiPatch,
         apiDelete,
         newIdempotencyKey,
         unreadCount,

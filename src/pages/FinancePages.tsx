@@ -323,12 +323,17 @@ export const ExpensesPage: React.FC = () => {
                     <Trash2 className="w-3.5 h-3.5" />
                   </button>
                 </div>
-                <div className="h-2 rounded-full bg-[var(--bg-surface-alt)] overflow-hidden">
+                <div className="h-2.5 rounded-full bg-[var(--bg-surface-alt)] overflow-hidden p-[1px]">
                   <div
-                    className="h-full rounded-full transition-all"
+                    className={`h-full rounded-full budget-bar-fill transition-[width] duration-700 ${
+                      b.isExceeded
+                        ? 'budget-bar-track-glow-danger'
+                        : b.percentUsed > 85 || b.isWarning
+                          ? 'budget-bar-track-glow-warn'
+                          : 'budget-bar-track-glow-ok'
+                    }`}
                     style={{
-                      width: `${Math.min(100, b.percentUsed)}%`,
-                      backgroundColor: b.isExceeded ? '#DC2626' : b.isWarning ? '#F59E0B' : 'var(--color-primary)',
+                      width: `${Math.min(100, Math.max(0, b.percentUsed))}%`,
                     }}
                   />
                 </div>
@@ -336,10 +341,11 @@ export const ExpensesPage: React.FC = () => {
                   <span className="text-[var(--text-secondary)]">{t('finance:used')}: {formatMoney(b.usedAmount, sym)}</span>
                   <span className="text-[var(--text-muted)]">{formatMoney(b.limitAmount, sym)}</span>
                 </div>
-                {(b.isExceeded || b.isWarning) && (
-                  <p className={`text-xs font-medium flex items-center gap-1 ${b.isExceeded ? 'text-[var(--color-out)]' : 'text-[var(--color-warn)]'}`}>
+                {(b.isExceeded || b.percentUsed > 85 || b.isWarning) && (
+                  <p className={`text-xs font-medium flex items-center gap-1.5 ${b.isExceeded ? 'text-[var(--color-out)]' : 'text-amber-600 dark:text-amber-400'}`}>
+                    <span className={`w-2 h-2 rounded-full ${b.isExceeded ? 'bg-red-500 budget-alert-dot-danger' : 'bg-amber-500 budget-alert-dot-warn'}`} />
                     <AlertTriangle className="w-3.5 h-3.5" />
-                    {b.isExceeded ? t('finance:exceeded') : t('finance:warning')} ({b.percentUsed.toFixed(0)}%)
+                    {b.isExceeded ? t('finance:exceeded') : b.percentUsed > 85 ? 'High utilization >85%' : t('finance:warning')} ({b.percentUsed.toFixed(0)}%)
                   </p>
                 )}
               </div>

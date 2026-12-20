@@ -197,15 +197,17 @@ export const BudgetPlanningTab: React.FC = () => {
     const totalLimit = basis.reduce((a, b) => a + Number(b.limitAmount), 0);
     const totalSpent = basis.reduce((a, b) => a + Number(b.usedAmount), 0);
     const exceededCount = budgets.filter((b) => b.isExceeded).length;
-    const warningCount = budgets.filter((b) => !b.isExceeded && b.isWarning).length;
-    const onTrackCount = budgets.length - exceededCount - warningCount;
+    const highUtilCount = budgets.filter((b) => !b.isExceeded && (b.percentUsed > 85 || b.isWarning)).length;
+    const onTrackCount = budgets.length - exceededCount - highUtilCount;
+    const highUtilBudgets = budgets.filter((b) => b.percentUsed > 85 || b.isExceeded);
     return {
       totalLimit,
       totalSpent,
       remaining: totalLimit - totalSpent,
       exceededCount,
-      warningCount,
+      warningCount: highUtilCount,
       onTrackCount,
+      highUtilBudgets,
     };
   }, [budgets]);
 
@@ -216,19 +218,22 @@ export const BudgetPlanningTab: React.FC = () => {
   }, [budgets, categories]);
 
   const alertBadge = (b: BudgetRow) => {
+    const isHigh85 = !b.isExceeded && b.percentUsed > 85;
     if (b.isExceeded) {
       return (
-        <span className="inline-flex items-center gap-1 rounded-full bg-red-500/12 text-[#DC2626] dark:text-red-400 px-2.5 py-0.5 text-[11px] font-semibold">
+        <span className="inline-flex items-center gap-1.5 rounded-full bg-red-500/14 text-[#DC2626] dark:text-red-400 px-2.5 py-0.5 text-[11px] font-semibold">
+          <span className="w-2 h-2 rounded-full bg-[#DC2626] budget-alert-dot-danger" />
           <OctagonAlert className="w-3.5 h-3.5" />
           {t('finance:exceeded')} ({b.percentUsed.toFixed(0)}%)
         </span>
       );
     }
-    if (b.isWarning) {
+    if (isHigh85 || b.isWarning) {
       return (
-        <span className="inline-flex items-center gap-1 rounded-full bg-amber-500/14 text-amber-700 dark:text-amber-400 px-2.5 py-0.5 text-[11px] font-semibold">
+        <span className="inline-flex items-center gap-1.5 rounded-full bg-amber-500/16 text-amber-700 dark:text-amber-300 px-2.5 py-0.5 text-[11px] font-semibold">
+          <span className="w-2 h-2 rounded-full bg-amber-500 budget-alert-dot-warn" />
           <AlertTriangle className="w-3.5 h-3.5" />
-          {t('finance:warning')} ({b.percentUsed.toFixed(0)}%)
+          {isHigh85 ? 'High Utilization >85%' : t('finance:warning')} ({b.percentUsed.toFixed(0)}%)
         </span>
       );
     }
@@ -297,6 +302,33 @@ export const BudgetPlanningTab: React.FC = () => {
         </div>
       </div>
 
+      {/* Real-Time >85% Utilization Alert Banner */}
+      {summary.highUtilBudgets.length > 0 && (
+        <div
+          role="alert"
+          className="rounded-xl border border-amber-500/45 bg-gradient-to-r from-amber-500/10 via-orange-500/8 to-red-500/10 px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2"
+        >
+          <div className="flex items-start sm:items-center gap-2.5 text-xs">
+            <span className={`w-2.5 h-2.5 rounded-full shrink-0 mt-1 sm:mt-0 ${summary.exceededCount > 0 ? 'bg-red-500 budget-alert-dot-danger' : 'bg-amber-500 budget-alert-dot-warn'}`} />
+            <div>
+              <p className="font-bold text-[var(--text-primary)]">
+                {summary.exceededCount > 0
+                  ? `${summary.exceededCount} limit(s) exceeded · ${summary.highUtilBudgets.length} category limit(s) above 85% utilization`
+                  : `${summary.highUtilBudgets.length} category limit(s) exceeded 85% utilization`}
+              </p>
+              <p className="text-[var(--text-secondary)]">
+                {summary.highUtilBudgets
+                  .map((b) => `${b.label} (${b.percentUsed.toFixed(0)}%)`)
+                  .join(' · ')}
+              </p>
+            </div>
+          </div>
+          <span className="text-[11px] font-semibold text-amber-700 dark:text-amber-300 shrink-0">
+            Real-time alert · {month}
+          </span>
+        </div>
+      )}
+
       {/* Quick-add chips for unbudgeted expense categories */}
       {unbudgetedCategories.length > 0 && (
         <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4 space-y-2.5">
@@ -341,17 +373,22 @@ export const BudgetPlanningTab: React.FC = () => {
         />
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-          {budgets.map((b) => {
-            const barColor = b.isExceeded ? '#DC2626' : b.isWarning ? '#F59E0B' : 'var(--color-primary)';
+          {budgets.map((b, idx) => {
+            const isHigh85 = !b.isExceeded && b.percentUsed > 85;
+            const glowClass = b.isExceeded
+              ? 'budget-bar-track-glow-danger'
+              : isHigh85 || b.isWarning
+                ? 'budget-bar-track-glow-warn'
+                : 'budget-bar-track-glow-ok';
             const displayCat = i18n.language === 'ta' && b.categoryNameTa ? b.categoryNameTa : b.categoryName;
             return (
               <div
-                key={b.id}
-                className={`rounded-xl border bg-[var(--bg-surface)] p-5 space-y-3 transition-colors ${
+                key={`${b.id}-${month}`}
+                className={`rounded-xl border bg-[var(--bg-surface)] p-5 space-y-3 transition-all duration-300 ${
                   b.isExceeded
-                    ? 'border-[#DC2626]/50'
-                    : b.isWarning
-                      ? 'border-amber-500/50'
+                    ? 'border-[#DC2626]/55 shadow-[0_0_24px_-12px_rgba(220,38,38,0.65)]'
+                    : isHigh85 || b.isWarning
+                      ? 'border-amber-500/55 shadow-[0_0_22px_-12px_rgba(245,158,11,0.65)]'
                       : 'border-[var(--border-subtle)]'
                 }`}
               >
@@ -397,12 +434,12 @@ export const BudgetPlanningTab: React.FC = () => {
                   </span>
                 </div>
 
-                <div className="h-2.5 rounded-full bg-[var(--bg-surface-alt)] overflow-hidden">
+                <div className="h-3 rounded-full bg-[var(--bg-surface-alt)] overflow-hidden p-[1px]">
                   <div
-                    className="h-full rounded-full transition-all duration-300"
+                    className={`h-full rounded-full budget-bar-fill transition-[width] duration-700 ${glowClass}`}
                     style={{
                       width: `${Math.min(100, Math.max(0, b.percentUsed))}%`,
-                      backgroundColor: barColor,
+                      animationDelay: `${Math.min(idx * 70, 420)}ms`,
                     }}
                   />
                 </div>

@@ -105,12 +105,14 @@ export const interestConfigurations = pgTable('interest_configurations', {
   userId: integer('user_id')
     .references(() => users.id, { onDelete: 'cascade' })
     .notNull(),
-  method: text('method').notNull().default('simple'), // simple | compound | flat | reducing_balance | fixed
+  hasInterest: boolean('has_interest').notNull().default(true),
+  method: text('method').notNull().default('simple'), // none | fixed_total_return | fixed | percentage | simple | compound | flat | reducing_balance
   rate: numeric('rate', { precision: 8, scale: 4 }).notNull().default('0'),
-  ratePeriod: text('rate_period').notNull().default('monthly'), // daily | weekly | monthly | annual
+  ratePeriod: text('rate_period').notNull().default('monthly'), // daily | weekly | monthly | annual | total
   compoundingFrequency: text('compounding_frequency').default('monthly'), // daily | weekly | monthly | quarterly | annual
   calculationBasis: text('calculation_basis').notNull().default('30_360'), // 30_360 | actual_365 | exact_periods
   fixedInterestAmount: numeric('fixed_interest_amount', { precision: 14, scale: 2 }),
+  targetTotalRepayment: numeric('target_total_repayment', { precision: 14, scale: 2 }),
   durationPeriods: integer('duration_periods').notNull().default(12),
   durationUnit: text('duration_unit').notNull().default('months'), // days | weeks | months | years
   penaltyConfigNote: text('penalty_config_note'),
@@ -147,11 +149,19 @@ export const lendingAccounts = pgTable(
     expectedCompletionDate: text('expected_completion_date'),
     installmentAmount: numeric('installment_amount', { precision: 14, scale: 2 }).notNull(),
     installmentCount: integer('installment_count').notNull().default(12),
-    status: text('status').notNull().default('active'), // active | completed | overdue | defaulted
+    durationPeriods: integer('duration_periods').notNull().default(12),
+    durationUnit: text('duration_unit').notNull().default('months'), // days | weeks | months | years
+    hasInterest: boolean('has_interest').notNull().default(true),
+    isActive: boolean('is_active').notNull().default(true),
+    advanceCredit: numeric('advance_credit', { precision: 14, scale: 2 }).notNull().default('0'),
+    requestedAmount: numeric('requested_amount', { precision: 14, scale: 2 }),
+    status: text('status').notNull().default('active'), // active | inactive | partially_repaid | completed | overdue | cancelled | archived | defaulted
     notes: text('notes'),
     recordVersion: integer('record_version').notNull().default(1),
     updatedBy: text('updated_by'),
     isArchived: boolean('is_archived').notNull().default(false),
+    archivedAt: timestamp('archived_at', { withTimezone: true }),
+    archivedReason: text('archived_reason'),
     createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
   },
@@ -241,6 +251,8 @@ export const payments = pgTable(
     amount: numeric('amount', { precision: 14, scale: 2 }).notNull(),
     principalAllocation: numeric('principal_allocation', { precision: 14, scale: 2 }).notNull().default('0'),
     interestAllocation: numeric('interest_allocation', { precision: 14, scale: 2 }).notNull().default('0'),
+    advanceAllocation: numeric('advance_allocation', { precision: 14, scale: 2 }).notNull().default('0'),
+    scheduleId: integer('schedule_id'),
     paymentDate: text('payment_date').notNull(), // YYYY-MM-DD
     paymentMethod: text('payment_method').notNull().default('cash'), // cash | upi | bank_transfer | card | cheque | other
     reference: text('reference'),

@@ -28,7 +28,7 @@ export function formatDateOnly(date: Date): string {
 
 export function addPeriod(
   startDate: string,
-  period: 'daily' | 'weekly' | 'monthly' | 'annual' | 'custom',
+  period: 'daily' | 'weekly' | 'monthly' | 'annual' | 'yearly' | 'custom',
   count: number,
   customIntervalDays?: number | null
 ): string {
@@ -36,7 +36,7 @@ export function addPeriod(
   if (period === 'daily') return formatDateOnly(addDays(d, count));
   if (period === 'weekly') return formatDateOnly(addWeeks(d, count));
   if (period === 'monthly') return formatDateOnly(addMonths(d, count));
-  if (period === 'annual') return formatDateOnly(addYears(d, count));
+  if (period === 'annual' || period === 'yearly') return formatDateOnly(addYears(d, count));
   const step = customIntervalDays && customIntervalDays > 0 ? customIntervalDays : 30;
   return formatDateOnly(addDays(d, count * step));
 }

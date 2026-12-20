@@ -24,6 +24,7 @@ import { requireAuth, type AuthRequest } from '../../src/middleware/auth.ts';
 import { addMoney, num, subMoney } from '../utils/money.ts';
 import { getMonthRange, todayInTimezone } from '../utils/dates.ts';
 import { createNotificationSafe, recordAuditLog } from '../services/ledger.service.ts';
+import { computeCalendarStatus } from '../services/schedule.service.ts';
 
 const router = Router();
 router.use(requireAuth);
@@ -278,21 +279,24 @@ router.get('/calendar', async (req: AuthRequest, res) => {
     const selectedDate = typeof req.query.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(req.query.date) ? req.query.date : today;
     const { start, end } = getMonthRange(monthParam);
 
-    const [monthTxns, monthScheds, dayTxns, dayScheds, custRows, borrowRows] = await Promise.all([
+    const [monthTxns, monthScheds, dayTxns, dayScheds, custRows, loanRows, borrowRows, dayPayments] = await Promise.all([
       db.select().from(transactions).where(and(eq(transactions.userId, userId), gte(transactions.txnDate, start), lte(transactions.txnDate, end))),
       db.select().from(paymentSchedules).where(and(eq(paymentSchedules.userId, userId), gte(paymentSchedules.scheduledDate, start), lte(paymentSchedules.scheduledDate, end))),
       db.select().from(transactions).where(and(eq(transactions.userId, userId), eq(transactions.txnDate, selectedDate))).orderBy(desc(transactions.id)),
-      db.select().from(paymentSchedules).where(and(eq(paymentSchedules.userId, userId), eq(paymentSchedules.scheduledDate, selectedDate))),
+      db.select().from(paymentSchedules).where(and(eq(paymentSchedules.userId, userId), eq(paymentSchedules.scheduledDate, selectedDate))).orderBy(asc(paymentSchedules.installmentNumber)),
       db.select({ id: customers.id, name: customers.name }).from(customers).where(eq(customers.userId, userId)),
-      db.select({ id: borrowingAccounts.id, lenderName: borrowingAccounts.lenderName }).from(borrowingAccounts).where(eq(borrowingAccounts.userId, userId)),
+      db.select({ id: lendingAccounts.id, accountCode: lendingAccounts.accountCode, status: lendingAccounts.status, isActive: lendingAccounts.isActive }).from(lendingAccounts).where(eq(lendingAccounts.userId, userId)),
+      db.select({ id: borrowingAccounts.id, accountCode: borrowingAccounts.accountCode, lenderName: borrowingAccounts.lenderName }).from(borrowingAccounts).where(eq(borrowingAccounts.userId, userId)),
+      db.select().from(payments).where(and(eq(payments.userId, userId), eq(payments.paymentDate, selectedDate))).orderBy(desc(payments.id)),
     ]);
 
     const custMap = new Map(custRows.map((c) => [c.id, c.name]));
-    const borrowMap = new Map(borrowRows.map((b) => [b.id, b.lenderName]));
+    const loanMap = new Map(loanRows.map((l) => [l.id, l]));
+    const borrowMap = new Map(borrowRows.map((b) => [b.id, b]));
 
-    const indicators: Record<string, { income: boolean; expense: boolean; lending: boolean; collection: boolean; due: boolean }> = {};
+    const indicators: Record<string, { income: boolean; expense: boolean; lending: boolean; collection: boolean; due: boolean; overdue: boolean; paid: boolean }> = {};
     const ensure = (d: string) => {
-      if (!indicators[d]) indicators[d] = { income: false, expense: false, lending: false, collection: false, due: false };
+      if (!indicators[d]) indicators[d] = { income: false, expense: false, lending: false, collection: false, due: false, overdue: false, paid: false };
       return indicators[d];
     };
 
@@ -305,8 +309,16 @@ router.get('/calendar', async (req: AuthRequest, res) => {
       if (['loan_repayment', 'interest_received'].includes(t.txnType)) ind.collection = true;
     }
     for (const s of monthScheds) {
-      if (['paid', 'waived', 'skipped'].includes(s.status)) continue;
-      ensure(s.scheduledDate).due = true;
+      const calSt = computeCalendarStatus(s, today);
+      if (calSt === 'cancelled') continue;
+      const ind = ensure(s.scheduledDate);
+      if (calSt === 'paid') ind.paid = true;
+      else if (calSt === 'overdue') {
+        ind.due = true;
+        ind.overdue = true;
+      } else {
+        ind.due = true;
+      }
     }
 
     const totalMoneyIn = dayTxns.filter((t) => t.direction === 'in' && t.status !== 'reversed').reduce((a, t) => addMoney(a, num(t.amount)), 0);
@@ -315,22 +327,37 @@ router.get('/calendar', async (req: AuthRequest, res) => {
     ok(res, {
       month: monthParam,
       selectedDate,
+      today,
       indicators,
       daySummary: {
         totalMoneyIn,
         totalMoneyOut,
         netCashFlow: subMoney(totalMoneyIn, totalMoneyOut),
         totalTransactions: dayTxns.length,
+        totalScheduledCount: dayScheds.length,
       },
       dayTransactions: dayTxns,
-      daySchedules: dayScheds.map((s) => ({
-        ...s,
-        kind: s.lendingAccountId ? 'collection' : 'payable',
-        counterpartyName: s.lendingAccountId
-          ? custMap.get(s.customerId ?? -1) ?? 'Customer'
-          : borrowMap.get(s.borrowingAccountId ?? -1) ?? 'Lender',
-        remainingAmount: subMoney(num(s.scheduledAmount), num(s.actualPaidAmount)),
+      dayPayments: dayPayments.map((p) => ({
+        ...p,
+        accountCode: p.lendingAccountId ? loanMap.get(p.lendingAccountId)?.accountCode ?? '' : p.borrowingAccountId ? borrowMap.get(p.borrowingAccountId)?.accountCode ?? '' : '',
+        counterpartyName: p.customerId ? custMap.get(p.customerId) ?? 'Customer' : p.borrowingAccountId ? borrowMap.get(p.borrowingAccountId)?.lenderName ?? 'Lender' : '',
       })),
+      daySchedules: dayScheds.map((s) => {
+        const isLending = s.lendingAccountId !== null;
+        const loan = s.lendingAccountId ? loanMap.get(s.lendingAccountId) : null;
+        const borrow = s.borrowingAccountId ? borrowMap.get(s.borrowingAccountId) : null;
+        return {
+          ...s,
+          kind: isLending ? 'collection' : 'payable',
+          accountCode: loan?.accountCode ?? borrow?.accountCode ?? '',
+          counterpartyName: isLending
+            ? custMap.get(s.customerId ?? -1) ?? 'Customer'
+            : borrow?.lenderName ?? 'Lender',
+          actualPaidAmount: num(s.actualPaidAmount),
+          remainingAmount: Math.max(0, subMoney(num(s.scheduledAmount), num(s.actualPaidAmount))),
+          calendarStatus: computeCalendarStatus(s, today),
+        };
+      }),
     });
   } catch (err) {
     console.error('GET /calendar failed:', err);

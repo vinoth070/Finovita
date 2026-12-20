@@ -20,6 +20,31 @@ async function bootstrap() {
       },
       appType: 'spa',
     });
+    // Neutralize any stale browser-cached vite-plugin-pwa dev entry point calls
+    app.get('/@vite-plugin-pwa/pwa-entry-point-loaded', (_req, res) => {
+      res
+        .type('application/javascript')
+        .set('Cache-Control', 'no-store, no-cache, must-revalidate')
+        .send('export default function registerDevSW() {}\n');
+    });
+    // Force any previously registered dev Service Worker to update, clear caches, and unregister itself
+    app.get(['/sw.js', '/dev-sw.js', '/dev-dist/sw.js'], (_req, res) => {
+      res
+        .type('application/javascript')
+        .set('Cache-Control', 'no-store, no-cache, must-revalidate')
+        .send(
+          `self.addEventListener('install', () => self.skipWaiting());\n` +
+          `self.addEventListener('activate', (event) => {\n` +
+          `  event.waitUntil((async () => {\n` +
+          `    const keys = await caches.keys();\n` +
+          `    await Promise.all(keys.map((k) => caches.delete(k)));\n` +
+          `    await self.registration.unregister();\n` +
+          `    const clients = await self.clients.matchAll({ type: 'window' });\n` +
+          `    for (const c of clients) c.navigate(c.url);\n` +
+          `  })());\n` +
+          `});\n`
+        );
+    });
     if (!hmrEnabled) {
       app.get('/@vite/client', async (_req, res, next) => {
         try {

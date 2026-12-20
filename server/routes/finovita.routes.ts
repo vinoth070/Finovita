@@ -885,11 +885,19 @@ router.post('/snapshots/reconcile', async (req: AuthRequest, res) => {
   }
 });
 
+// Server-side host-only admin check (never hardcoded in frontend authorization)
+function isHostAdmin(req: AuthRequest): boolean {
+  const hostEmail = (process.env.HOST_ADMIN_EMAIL || '').trim().toLowerCase();
+  const userEmail = (req.user?.email || '').trim().toLowerCase();
+  return Boolean(hostEmail && userEmail && userEmail === hostEmail);
+}
+
 // --- Safe System Health & Integrity Monitor ---
 router.get('/system-health', async (req: AuthRequest, res) => {
   const started = Date.now();
   try {
     const userId = req.dbUserId!;
+    const host = isHostAdmin(req);
     const ping = await db.execute(sql`SELECT 1 AS ok, (SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = 'public') AS table_count`);
     const latencyMs = Date.now() - started;
     const tableCount = Number((ping.rows?.[0] as any)?.table_count ?? 0);
@@ -920,9 +928,8 @@ router.get('/system-health', async (req: AuthRequest, res) => {
       backendStatus: 'online',
       databaseStatus: 'connected',
       databaseLatencyMs: latencyMs,
-      schemaTableCount: tableCount,
-      schemaVersion: 'finovita-v3.1-additive',
-      appVersion: '3.1.0',
+      ...(host ? { schemaTableCount: tableCount, schemaVersion: 'finovita-v3.3-additive' } : {}),
+      appVersion: '3.3.0',
       lastSuccessfulSaveAt: lastTxn[0]?.updatedAt ?? lastAudit[0]?.createdAt ?? null,
       lastAuditEventAt: lastAudit[0]?.createdAt ?? null,
       totalTransactions: txnCountRow[0]?.count ?? 0,
@@ -948,9 +955,10 @@ router.get('/system-health', async (req: AuthRequest, res) => {
   }
 });
 
-// --- Authenticated Save Diagnostics Endpoint (no secrets, connection strings, or stack traces) ---
+// --- Authenticated Save Diagnostics Endpoint (infrastructure table internals restricted to HOST_ADMIN_EMAIL) ---
 router.get('/diagnostics/save', async (req: AuthRequest, res) => {
   const started = Date.now();
+  const host = isHostAdmin(req);
   const REQUIRED_TABLES = [
     'users',
     'user_preferences',
@@ -994,10 +1002,9 @@ router.get('/diagnostics/save', async (req: AuthRequest, res) => {
       apiStatus: 'online',
       databaseStatus: 'connected',
       databaseLatencyMs: Date.now() - started,
-      appVersion: '3.2.0',
+      appVersion: '3.3.0',
       schemaStatus: missingTables.length === 0 ? 'ready' : 'missing_tables',
-      totalTablesPresent: present.size,
-      missingTables,
+      ...(host ? { totalTablesPresent: present.size, missingTables } : {}),
       userRecordCounts: {
         expenses: expCount[0]?.count ?? 0,
         income: incCount[0]?.count ?? 0,
@@ -1009,6 +1016,30 @@ router.get('/diagnostics/save', async (req: AuthRequest, res) => {
     });
   } catch (err) {
     handleDbError(res, err, 'Save diagnostics could not verify database readiness.');
+  }
+});
+
+// --- Strictly Host-Only Infrastructure Diagnostics ---
+router.get('/admin/diagnostics', async (req: AuthRequest, res) => {
+  if (!isHostAdmin(req)) {
+    return fail(res, 'FORBIDDEN', 'Host administrator access required.', 403);
+  }
+  const started = Date.now();
+  try {
+    const tableRes = await db.execute(
+      sql`SELECT table_name FROM information_schema.tables WHERE table_schema = 'public' ORDER BY table_name`
+    );
+    const tables = (tableRes.rows ?? []).map((r: any) => String(r.table_name));
+    ok(res, {
+      hostEmailVerified: req.user?.email ?? null,
+      databaseStatus: 'connected',
+      databaseLatencyMs: Date.now() - started,
+      totalTablesPresent: tables.length,
+      tables,
+      checkedAt: new Date().toISOString(),
+    });
+  } catch (err) {
+    handleDbError(res, err, 'Failed to load host diagnostics');
   }
 });
 

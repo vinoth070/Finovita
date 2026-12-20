@@ -132,7 +132,12 @@ export const FinancialCalendarPage: React.FC = () => {
                       {ind.expense && <span className="w-1 h-1 rounded-full bg-red-400" />}
                       {ind.lending && <span className="w-1 h-1 rounded-full bg-blue-400" />}
                       {ind.collection && <span className="w-1 h-1 rounded-full bg-cyan-400" />}
-                      {ind.due && <span className="w-1 h-1 rounded-full bg-amber-400" />}
+                      {ind.overdue ? (
+                        <span className="w-1.5 h-1.5 rounded-full bg-red-500" />
+                      ) : ind.due ? (
+                        <span className="w-1 h-1 rounded-full bg-amber-400" />
+                      ) : null}
+                      {ind.paid && <span className="w-1 h-1 rounded-full bg-emerald-500" />}
                     </span>
                   )}
                 </button>
@@ -141,10 +146,10 @@ export const FinancialCalendarPage: React.FC = () => {
           </div>
 
           <div className="mt-4 pt-3 border-t border-[var(--border-subtle)] flex flex-wrap gap-3 text-[11px] text-[var(--text-muted)]">
-            <span className="inline-flex items-center gap-1"><span className="w-2 h-2 rounded-full bg-emerald-500" />{t('common:moneyIn')}</span>
-            <span className="inline-flex items-center gap-1"><span className="w-2 h-2 rounded-full bg-red-500" />{t('common:moneyOut')}</span>
+            <span className="inline-flex items-center gap-1"><span className="w-2 h-2 rounded-full bg-emerald-500" />{t('common:moneyIn')} / Paid</span>
+            <span className="inline-flex items-center gap-1"><span className="w-2 h-2 rounded-full bg-red-500" />{t('common:moneyOut')} / Overdue</span>
             <span className="inline-flex items-center gap-1"><span className="w-2 h-2 rounded-full bg-blue-500" />{t('common:nav.lending')}</span>
-            <span className="inline-flex items-center gap-1"><span className="w-2 h-2 rounded-full bg-amber-500" />Due</span>
+            <span className="inline-flex items-center gap-1"><span className="w-2 h-2 rounded-full bg-amber-500" />Upcoming Due</span>
           </div>
         </div>
 
@@ -204,14 +209,46 @@ export const FinancialCalendarPage: React.FC = () => {
           </div>
 
           {dayScheds.length > 0 && (
-            <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-5 space-y-2">
+            <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-5 space-y-3">
               <h3 className="text-sm font-semibold text-[var(--text-primary)]">{t('reports:daySchedules')}</h3>
-              {dayScheds.map((s) => (
-                <div key={s.id} className="flex items-center justify-between text-xs py-2 border-b last:border-b-0 border-[var(--border-subtle)]">
-                  <span className="font-medium text-[var(--text-primary)]">{s.counterpartyName} ({s.kind})</span>
-                  <span className="font-num font-semibold text-[var(--text-primary)]">{formatMoney(s.scheduledAmount, sym)} · {s.status}</span>
-                </div>
-              ))}
+              <div className="divide-y divide-[var(--border-subtle)]">
+                {dayScheds.map((s) => {
+                  const cs = String(s.calendarStatus || s.status || 'upcoming');
+                  const statusStyle =
+                    cs === 'paid'
+                      ? 'bg-emerald-500/15 text-emerald-400 border-emerald-500/30'
+                      : cs === 'overdue'
+                        ? 'bg-red-500/15 text-red-400 border-red-500/30'
+                        : cs === 'partially_paid'
+                          ? 'bg-amber-500/15 text-amber-400 border-amber-500/30'
+                          : cs === 'due_today'
+                            ? 'bg-cyan-500/15 text-cyan-400 border-cyan-500/30'
+                            : cs === 'rescheduled'
+                              ? 'bg-violet-500/15 text-violet-400 border-violet-500/30'
+                              : cs === 'cancelled'
+                                ? 'bg-slate-500/15 text-slate-400 border-slate-500/30'
+                                : 'bg-blue-500/15 text-blue-400 border-blue-500/30';
+                  const statusLabel = cs.replace(/_/g, ' ').replace(/\b\w/g, (ch) => ch.toUpperCase());
+                  return (
+                    <div key={s.id} className="flex flex-wrap items-center justify-between gap-2 text-xs py-2.5">
+                      <div className="min-w-0">
+                        <p className="font-semibold text-[var(--text-primary)]">
+                          {s.counterpartyName}
+                          <span className="font-num font-normal text-[var(--text-muted)] ml-2">
+                            {s.accountCode ? `${s.accountCode} · ` : ''}#{s.installmentNumber} · {s.kind === 'collection' ? 'Receivable' : 'Payable'}
+                          </span>
+                        </p>
+                        <p className="text-[11px] font-num text-[var(--text-muted)] mt-0.5">
+                          Scheduled: {formatMoney(s.scheduledAmount, sym)} · Paid: {formatMoney(s.actualPaidAmount || 0, sym)} · Remaining: {formatMoney(s.remainingAmount ?? 0, sym)}
+                        </p>
+                      </div>
+                      <span className={`px-2 py-0.5 rounded-full border text-[11px] font-semibold ${statusStyle}`}>
+                        {statusLabel}
+                      </span>
+                    </div>
+                  );
+                })}
+              </div>
             </div>
           )}
         </div>
