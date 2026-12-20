@@ -1,23 +1,24 @@
-import React, { useEffect, useState } from 'react';
-import { Plus, Trash2, Download, CheckCircle2, AlertTriangle, Receipt, TrendingUp, Briefcase, History, Pencil } from 'lucide-react';
+import React, { useEffect, useRef, useState } from 'react';
+import { Plus, Trash2, Download, CheckCircle2, AlertTriangle, Receipt, TrendingUp, Briefcase, History, Pencil, PiggyBank } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { ApiConflictError, useApp } from '../contexts/AppContext.tsx';
 import { EmptyState, Modal, PageHeader, inputCls, labelCls, primaryBtnCls, secondaryBtnCls } from '../components/UI.tsx';
 import { RecordHistoryModal } from '../components/RecordHistoryModal.tsx';
 import { ConflictResolutionModal } from '../components/ConflictResolutionModal.tsx';
+import { BudgetPlanningTab } from '../components/BudgetPlanningTab.tsx';
 import { useDraftAutosave } from '../hooks/useDraftAutosave.ts';
 import { downloadCSV, formatDisplayDate, formatMoney, getTodayIST } from '../utils/format.ts';
 
 interface Category { id: number; name: string; nameTa?: string | null; type: string; color: string; }
 interface FinAcct { id: number; name: string; currentBalance: string; }
-interface Budget { id: number; label: string; period: string; limitAmount: string; usedAmount: number; remainingAmount: number; percentUsed: number; isWarning: boolean; isExceeded: boolean; }
+interface Budget { id: number; label: string; period: string; limitAmount: string; warningPercent?: number; categoryId?: number | null; categoryName?: string | null; usedAmount: number; remainingAmount: number; percentUsed: number; isWarning: boolean; isExceeded: boolean; }
 interface Expense { id: number; title: string; categoryName: string; categoryId?: number | null; accountId?: number | null; amount: string; expenseDate: string; expenseTime?: string | null; paymentMethod: string; description?: string | null; notes?: string | null; receiptDataUrl?: string | null; recordVersion?: number; }
-interface IncomeRec { id: number; recordKind: 'income' | 'revenue'; source: string; amount: string; incomeDate: string; paymentMethod: string; status: 'received' | 'expected'; description?: string | null; recordVersion?: number; }
-interface SalaryRec { id: number; employeeName: string; salaryAmount: string; bonus: string; deduction: string; netSalary: string; salaryPeriod: string; paymentDate: string; paymentMethod: string; status: 'paid' | 'pending'; notes?: string | null; recordVersion?: number; }
+interface IncomeRec { id: number; recordKind: 'income' | 'revenue'; source: string; amount: string; incomeDate: string; paymentMethod: string; status: 'received' | 'expected'; accountId?: number | null; description?: string | null; recordVersion?: number; }
+interface SalaryRec { id: number; employeeName: string; salaryAmount: string; bonus: string; deduction: string; netSalary: string; salaryPeriod: string; paymentDate: string; paymentMethod: string; status: 'paid' | 'pending'; accountId?: number | null; notes?: string | null; recordVersion?: number; }
 
 export const ExpensesPage: React.FC = () => {
   const { t, i18n } = useTranslation(['finance', 'common']);
-  const { apiGet, apiPost, apiPut, apiDelete, showToast, triggerRefresh, prefs, pageParams, refreshKey, newIdempotencyKey } = useApp();
+  const { apiGet, apiPost, apiPut, apiDelete, showToast, triggerRefresh, prefs, pageParams, refreshKey, newIdempotencyKey, navigate } = useApp();
   const [expenses, setExpenses] = useState<Expense[]>([]);
   const [categories, setCategories] = useState<Category[]>([]);
   const [accounts, setAccounts] = useState<FinAcct[]>([]);
@@ -31,6 +32,7 @@ export const ExpensesPage: React.FC = () => {
   const [catModalOpen, setCatModalOpen] = useState(false);
   const [budgetModalOpen, setBudgetModalOpen] = useState(false);
   const [saving, setSaving] = useState(false);
+  const expenseIdemRef = useRef<string>('');
 
   const defaultForm = {
     title: '',
@@ -114,14 +116,18 @@ export const ExpensesPage: React.FC = () => {
 
   const submitExpense = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (saving) return;
     const amt = Number(form.amount);
     if (!form.title.trim() || !Number.isFinite(amt) || amt <= 0) return showToast('Enter a valid title and amount', 'error');
+    const matchedCategory = categories.find(
+      (c) => (form.categoryId && String(c.id) === form.categoryId) || c.name.toLowerCase() === form.categoryName.toLowerCase()
+    );
     setSaving(true);
     const payload = {
       title: form.title.trim(),
       amount: amt,
-      categoryName: form.categoryName,
-      categoryId: form.categoryId ? Number(form.categoryId) : null,
+      categoryName: matchedCategory?.name || form.categoryName,
+      categoryId: form.categoryId ? Number(form.categoryId) : matchedCategory?.id ?? null,
       accountId: form.accountId ? Number(form.accountId) : null,
       expenseDate: form.expenseDate,
       paymentMethod: form.paymentMethod,
@@ -139,7 +145,9 @@ export const ExpensesPage: React.FC = () => {
         });
         showToast(i18n.language === 'ta' ? 'செலவு பதிப்பு சேமிக்கப்பட்டது' : 'Expense updated — version saved to history');
       } else {
-        await apiPost('/api/v1/expenses', payload, { 'Idempotency-Key': newIdempotencyKey('exp') });
+        if (!expenseIdemRef.current) expenseIdemRef.current = newIdempotencyKey('exp');
+        await apiPost('/api/v1/expenses', payload, { 'Idempotency-Key': expenseIdemRef.current });
+        expenseIdemRef.current = '';
         draft.clearDraft();
         showToast(i18n.language === 'ta' ? 'செலவு சேமிக்கப்பட்டது' : 'Expense saved and verified');
       }
@@ -161,34 +169,80 @@ export const ExpensesPage: React.FC = () => {
 
   const submitCategory = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!newCat.name.trim()) return;
-    await apiPost('/api/v1/categories', { name: newCat.name.trim(), nameTa: newCat.nameTa.trim() || null, type: 'expense', color: newCat.color });
-    setCatModalOpen(false);
-    setNewCat({ name: '', nameTa: '', color: '#3B82F6' });
-    await load();
+    if (saving || !newCat.name.trim()) return;
+    setSaving(true);
+    try {
+      await apiPost(
+        '/api/v1/categories',
+        { name: newCat.name.trim(), nameTa: newCat.nameTa.trim() || null, type: 'expense', color: newCat.color },
+        { 'Idempotency-Key': newIdempotencyKey('cat') }
+      );
+      setCatModalOpen(false);
+      setNewCat({ name: '', nameTa: '', color: '#3B82F6' });
+      showToast(i18n.language === 'ta' ? 'வகை சேர்க்கப்பட்டது' : 'Category saved');
+      await load();
+    } catch (err: any) {
+      showToast(err.message, 'error');
+    } finally {
+      setSaving(false);
+    }
   };
 
   const submitBudget = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (saving) return;
     const lim = Number(newBudget.limitAmount);
-    if (!newBudget.label.trim() || lim <= 0) return;
-    await apiPost('/api/v1/budgets', {
-      label: newBudget.label.trim(),
-      period: newBudget.period,
-      limitAmount: lim,
-      warningPercent: Number(newBudget.warningPercent) || 80,
-      categoryId: newBudget.categoryId ? Number(newBudget.categoryId) : null,
-    });
-    setBudgetModalOpen(false);
-    setNewBudget({ label: '', period: 'monthly', limitAmount: '', warningPercent: '80', categoryId: '' });
-    await load();
+    if (!newBudget.label.trim() || !Number.isFinite(lim) || lim <= 0) {
+      return showToast('Enter a valid budget name and limit amount', 'error');
+    }
+    if (newBudget.period === 'category' && !newBudget.categoryId) {
+      return showToast('Please select a category for a category budget', 'error');
+    }
+    setSaving(true);
+    try {
+      await apiPost(
+        '/api/v1/budgets',
+        {
+          label: newBudget.label.trim(),
+          period: newBudget.period,
+          limitAmount: lim,
+          warningPercent: Math.min(100, Math.max(10, Number(newBudget.warningPercent) || 80)),
+          categoryId: newBudget.period === 'category' && newBudget.categoryId ? Number(newBudget.categoryId) : null,
+        },
+        { 'Idempotency-Key': newIdempotencyKey('bdg') }
+      );
+      setBudgetModalOpen(false);
+      setNewBudget({ label: '', period: 'monthly', limitAmount: '', warningPercent: '80', categoryId: '' });
+      showToast(i18n.language === 'ta' ? 'பட்ஜெட் சேமிக்கப்பட்டது' : 'Budget saved and verified');
+      triggerRefresh();
+      await load();
+    } catch (err: any) {
+      showToast(err.message, 'error');
+    } finally {
+      setSaving(false);
+    }
   };
 
   const archiveExpense = async (id: number) => {
-    await apiDelete(`/api/v1/expenses/${id}`);
-    showToast(i18n.language === 'ta' ? 'செலவு காப்பகப்படுத்தப்பட்டது' : 'Expense archived', 'info');
-    triggerRefresh();
-    await load();
+    try {
+      await apiDelete(`/api/v1/expenses/${id}`);
+      showToast(i18n.language === 'ta' ? 'செலவு காப்பகப்படுத்தப்பட்டது' : 'Expense archived', 'info');
+      triggerRefresh();
+      await load();
+    } catch (err: any) {
+      showToast(err.message, 'error');
+    }
+  };
+
+  const archiveBudget = async (id: number) => {
+    try {
+      await apiDelete(`/api/v1/budgets/${id}`);
+      showToast(i18n.language === 'ta' ? 'பட்ஜெட் காப்பகப்படுத்தப்பட்டது' : 'Budget archived', 'info');
+      triggerRefresh();
+      await load();
+    } catch (err: any) {
+      showToast(err.message, 'error');
+    }
   };
 
   const filtered = expenses.filter((x) => {
@@ -210,7 +264,10 @@ export const ExpensesPage: React.FC = () => {
         actions={
           <>
             <button onClick={() => setCatModalOpen(true)} className={secondaryBtnCls}>{t('finance:newCategory')}</button>
-            <button onClick={() => setBudgetModalOpen(true)} className={secondaryBtnCls}>{t('finance:addBudget')}</button>
+            <button onClick={() => navigate('finance', { tab: 'budgets' })} className={secondaryBtnCls}>
+              <PiggyBank className="w-4 h-4" />
+              {t('finance:openBudgetPlanner')}
+            </button>
             <button
               onClick={() => downloadCSV(`finovita-expenses-${getTodayIST()}.csv`, ['Date', 'Title', 'Category', 'Amount', 'Method', 'Version', 'Notes'], filtered.map((e) => [e.expenseDate, e.title, e.categoryName, e.amount, e.paymentMethod, `v${e.recordVersion ?? 1}`, e.notes]))}
               className={secondaryBtnCls}
@@ -218,7 +275,7 @@ export const ExpensesPage: React.FC = () => {
               <Download className="w-4 h-4" />
               {t('common:exportCsv')}
             </button>
-            <button onClick={() => { setEditingExpense(null); setForm(defaultForm); setModalOpen(true); }} className={primaryBtnCls}>
+            <button onClick={() => { expenseIdemRef.current = newIdempotencyKey('exp'); setEditingExpense(null); setForm(defaultForm); setModalOpen(true); }} className={primaryBtnCls}>
               <Plus className="w-4 h-4" />
               {t('finance:addExpense')}
             </button>
@@ -245,7 +302,15 @@ export const ExpensesPage: React.FC = () => {
       {/* Budgets Section */}
       {budgets.length > 0 && (
         <section className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-5 space-y-4">
-          <h2 className="text-sm font-semibold text-[var(--text-primary)]">{t('finance:budgetsTitle')}</h2>
+          <div className="flex items-center justify-between gap-2">
+            <h2 className="text-sm font-semibold text-[var(--text-primary)]">{t('finance:budgetsTitle')}</h2>
+            <button
+              onClick={() => navigate('finance', { tab: 'budgets' })}
+              className="text-xs font-semibold text-[var(--color-primary)] hover:underline cursor-pointer"
+            >
+              {t('finance:openBudgetPlanner')} →
+            </button>
+          </div>
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
             {budgets.map((b) => (
               <div key={b.id} className="rounded-lg border border-[var(--border-subtle)] p-4 space-y-2">
@@ -254,7 +319,7 @@ export const ExpensesPage: React.FC = () => {
                     <p className="text-sm font-semibold text-[var(--text-primary)]">{b.label}</p>
                     <p className="text-xs text-[var(--text-muted)] capitalize">{b.period}</p>
                   </div>
-                  <button onClick={() => void apiDelete(`/api/v1/budgets/${b.id}`).then(load)} className="text-[var(--text-muted)] hover:text-[var(--color-out)] cursor-pointer p-1">
+                  <button onClick={() => void archiveBudget(b.id)} className="text-[var(--text-muted)] hover:text-[var(--color-out)] cursor-pointer p-1">
                     <Trash2 className="w-3.5 h-3.5" />
                   </button>
                 </div>
@@ -467,7 +532,7 @@ export const ExpensesPage: React.FC = () => {
           </div>
           <div className="flex justify-end gap-2">
             <button type="button" onClick={() => setCatModalOpen(false)} className={secondaryBtnCls}>{t('common:cancel')}</button>
-            <button type="submit" className={primaryBtnCls}>{t('common:save')}</button>
+            <button type="submit" disabled={saving} className={primaryBtnCls}>{saving ? t('common:loading') : t('common:save')}</button>
           </div>
         </form>
       </Modal>
@@ -476,27 +541,50 @@ export const ExpensesPage: React.FC = () => {
       <Modal open={budgetModalOpen} onClose={() => setBudgetModalOpen(false)} title={t('finance:addBudget')} maxWidth="max-w-md">
         <form onSubmit={submitBudget} className="space-y-4">
           <div>
+            <label className={labelCls}>{t('finance:period')}</label>
+            <select value={newBudget.period} onChange={(e) => setNewBudget({ ...newBudget, period: e.target.value, categoryId: e.target.value === 'category' ? newBudget.categoryId : '' })} className={inputCls}>
+              <option value="category">{t('common:category')}</option>
+              <option value="monthly">{t('finance:monthly')}</option>
+              <option value="weekly">{t('finance:weekly')}</option>
+              <option value="daily">{t('finance:daily')}</option>
+            </select>
+          </div>
+          {newBudget.period === 'category' && (
+            <div>
+              <label className={labelCls}>{t('finance:selectCategory')}</label>
+              <select
+                required
+                value={newBudget.categoryId}
+                onChange={(e) => {
+                  const found = categories.find((c) => String(c.id) === e.target.value);
+                  setNewBudget((nb) => ({ ...nb, categoryId: e.target.value, label: !nb.label.trim() && found ? found.name : nb.label }));
+                }}
+                className={inputCls}
+              >
+                <option value="">Select category...</option>
+                {categories.map((c) => (
+                  <option key={c.id} value={c.id}>{i18n.language === 'ta' && c.nameTa ? c.nameTa : c.name}</option>
+                ))}
+              </select>
+            </div>
+          )}
+          <div>
             <label className={labelCls}>{t('finance:budgetLabel')}</label>
             <input required value={newBudget.label} onChange={(e) => setNewBudget({ ...newBudget, label: e.target.value })} className={inputCls} placeholder="e.g. Monthly Household" />
           </div>
           <div className="grid grid-cols-2 gap-3">
             <div>
-              <label className={labelCls}>{t('finance:period')}</label>
-              <select value={newBudget.period} onChange={(e) => setNewBudget({ ...newBudget, period: e.target.value })} className={inputCls}>
-                <option value="daily">{t('finance:daily')}</option>
-                <option value="weekly">{t('finance:weekly')}</option>
-                <option value="monthly">{t('finance:monthly')}</option>
-                <option value="category">{t('common:category')}</option>
-              </select>
-            </div>
-            <div>
               <label className={labelCls}>{t('finance:budgetLimit')}</label>
               <input required type="number" min="1" step="0.01" value={newBudget.limitAmount} onChange={(e) => setNewBudget({ ...newBudget, limitAmount: e.target.value })} className={`${inputCls} font-num`} />
+            </div>
+            <div>
+              <label className={labelCls}>{t('finance:warningThreshold')}</label>
+              <input required type="number" min="10" max="100" step="1" value={newBudget.warningPercent} onChange={(e) => setNewBudget({ ...newBudget, warningPercent: e.target.value })} className={`${inputCls} font-num`} />
             </div>
           </div>
           <div className="flex justify-end gap-2">
             <button type="button" onClick={() => setBudgetModalOpen(false)} className={secondaryBtnCls}>{t('common:cancel')}</button>
-            <button type="submit" className={primaryBtnCls}>{t('common:save')}</button>
+            <button type="submit" disabled={saving} className={primaryBtnCls}>{saving ? t('common:loading') : t('common:save')}</button>
           </div>
         </form>
       </Modal>
@@ -506,40 +594,106 @@ export const ExpensesPage: React.FC = () => {
 
 export const IncomePage: React.FC = () => {
   const { t, i18n } = useTranslation(['finance', 'common']);
-  const { apiGet, apiPost, apiDelete, showToast, triggerRefresh, prefs, pageParams, refreshKey } = useApp();
+  const { apiGet, apiPost, apiPut, apiDelete, showToast, triggerRefresh, prefs, pageParams, refreshKey, newIdempotencyKey } = useApp();
   const [rows, setRows] = useState<IncomeRec[]>([]);
+  const [accounts, setAccounts] = useState<FinAcct[]>([]);
   const [modalOpen, setModalOpen] = useState(false);
-  const [form, setForm] = useState({
+  const [editing, setEditing] = useState<IncomeRec | null>(null);
+  const [saving, setSaving] = useState(false);
+  const idemRef = useRef<string>('');
+  const defaultForm = {
     recordKind: 'income' as 'income' | 'revenue',
     source: 'Business Revenue',
     amount: '',
     incomeDate: getTodayIST(),
     paymentMethod: 'bank_transfer',
     status: 'received' as 'received' | 'expected',
+    accountId: '',
     description: '',
-  });
+  };
+  const [form, setForm] = useState(defaultForm);
 
   const load = async () => {
     try {
-      const data = await apiGet<IncomeRec[]>('/api/v1/income');
+      const [data, accts] = await Promise.all([
+        apiGet<IncomeRec[]>('/api/v1/income'),
+        apiGet<FinAcct[]>('/api/v1/accounts').catch(() => [] as FinAcct[]),
+      ]);
       setRows(data ?? []);
+      setAccounts(accts ?? []);
     } catch (err: any) {
       showToast(err.message, 'error');
     }
   };
 
   useEffect(() => { void load(); /* eslint-disable-next-line */ }, [refreshKey]);
-  useEffect(() => { if (pageParams?.openNew) setModalOpen(true); }, [pageParams?.openNew]);
+  useEffect(() => {
+    if (pageParams?.openNew) {
+      idemRef.current = newIdempotencyKey('inc');
+      setEditing(null);
+      setForm(defaultForm);
+      setModalOpen(true);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pageParams?.openNew]);
+
+  const openEdit = (r: IncomeRec) => {
+    setEditing(r);
+    setForm({
+      recordKind: r.recordKind,
+      source: r.source,
+      amount: String(r.amount),
+      incomeDate: r.incomeDate,
+      paymentMethod: r.paymentMethod,
+      status: r.status,
+      accountId: r.accountId ? String(r.accountId) : '',
+      description: r.description || '',
+    });
+    setModalOpen(true);
+  };
 
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (saving) return;
     const amt = Number(form.amount);
-    if (!form.source.trim() || amt <= 0) return showToast('Enter valid source and amount', 'error');
+    if (!form.source.trim() || !Number.isFinite(amt) || amt <= 0) return showToast('Enter valid source and amount', 'error');
+    setSaving(true);
+    const payload = {
+      recordKind: form.recordKind,
+      source: form.source.trim(),
+      amount: amt,
+      incomeDate: form.incomeDate,
+      paymentMethod: form.paymentMethod,
+      status: form.status,
+      accountId: form.accountId ? Number(form.accountId) : null,
+      description: form.description || null,
+    };
     try {
-      await apiPost('/api/v1/income', { ...form, amount: amt });
+      if (editing) {
+        await apiPut(`/api/v1/income/${editing.id}`, { ...payload, expectedVersion: editing.recordVersion ?? 1 });
+        showToast(i18n.language === 'ta' ? 'வருமானம் புதுப்பிக்கப்பட்டது' : 'Income updated and verified');
+      } else {
+        if (!idemRef.current) idemRef.current = newIdempotencyKey('inc');
+        await apiPost('/api/v1/income', payload, { 'Idempotency-Key': idemRef.current });
+        idemRef.current = '';
+        showToast(i18n.language === 'ta' ? 'வருமானம் சேமிக்கப்பட்டது' : 'Income recorded and verified');
+      }
       setModalOpen(false);
-      setForm({ recordKind: 'income', source: 'Business Revenue', amount: '', incomeDate: getTodayIST(), paymentMethod: 'bank_transfer', status: 'received', description: '' });
-      showToast(i18n.language === 'ta' ? 'வருமானம் சேமிக்கப்பட்டது' : 'Income recorded');
+      setEditing(null);
+      setForm(defaultForm);
+      triggerRefresh();
+      await load();
+    } catch (err: any) {
+      showToast(err.message, 'error');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const archiveIncome = async (id: number) => {
+    try {
+      await apiDelete(`/api/v1/income/${id}`);
+      showToast(i18n.language === 'ta' ? 'வருமானம் காப்பகப்படுத்தப்பட்டது' : 'Income archived', 'info');
       triggerRefresh();
       await load();
     } catch (err: any) {
@@ -556,7 +710,7 @@ export const IncomePage: React.FC = () => {
       <PageHeader
         title={t('finance:incomeTitle')}
         actions={
-          <button onClick={() => setModalOpen(true)} className={primaryBtnCls}>
+          <button onClick={() => { idemRef.current = newIdempotencyKey('inc'); setEditing(null); setForm(defaultForm); setModalOpen(true); }} className={primaryBtnCls}>
             <Plus className="w-4 h-4" />
             {t('finance:addIncome')}
           </button>
@@ -575,7 +729,7 @@ export const IncomePage: React.FC = () => {
       </div>
 
       {rows.length === 0 ? (
-        <EmptyState title={t('common:noRecords')} action={<button onClick={() => setModalOpen(true)} className={primaryBtnCls}>{t('finance:addIncome')}</button>} />
+        <EmptyState title={t('common:noRecords')} action={<button onClick={() => { idemRef.current = newIdempotencyKey('inc'); setEditing(null); setForm(defaultForm); setModalOpen(true); }} className={primaryBtnCls}>{t('finance:addIncome')}</button>} />
       ) : (
         <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] overflow-x-auto">
           <table className="w-full text-sm">
@@ -597,8 +751,11 @@ export const IncomePage: React.FC = () => {
                   <td className="py-3 px-4 text-xs text-[var(--text-secondary)]">{t(`finance:${r.recordKind}`)}</td>
                   <td className="py-3 px-4 text-xs text-[var(--text-secondary)]">{t(`finance:${r.status}`)}</td>
                   <td className="py-3 px-4 font-num font-semibold text-right text-[var(--color-in)]">{formatMoney(r.amount, sym)}</td>
-                  <td className="py-3 px-4 text-right">
-                    <button onClick={() => void apiDelete(`/api/v1/income/${r.id}`).then(() => { triggerRefresh(); return load(); })} className="p-2 text-[var(--text-muted)] hover:text-[var(--color-out)] cursor-pointer">
+                  <td className="py-3 px-4 text-right whitespace-nowrap">
+                    <button onClick={() => openEdit(r)} className="p-2 text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer" title="Edit">
+                      <Pencil className="w-4 h-4" />
+                    </button>
+                    <button onClick={() => void archiveIncome(r.id)} className="p-2 text-[var(--text-muted)] hover:text-[var(--color-out)] cursor-pointer" title="Archive">
                       <Trash2 className="w-4 h-4" />
                     </button>
                   </td>
@@ -609,7 +766,7 @@ export const IncomePage: React.FC = () => {
         </div>
       )}
 
-      <Modal open={modalOpen} onClose={() => setModalOpen(false)} title={t('finance:addIncome')}>
+      <Modal open={modalOpen} onClose={() => { if (!saving) { setModalOpen(false); setEditing(null); } }} title={editing ? `Edit Income (v${editing.recordVersion ?? 1})` : t('finance:addIncome')}>
         <form onSubmit={submit} className="space-y-4">
           <div className="grid grid-cols-2 gap-4">
             <div>
@@ -648,13 +805,24 @@ export const IncomePage: React.FC = () => {
               <input required type="date" value={form.incomeDate} onChange={(e) => setForm({ ...form, incomeDate: e.target.value })} className={`${inputCls} font-num`} />
             </div>
           </div>
+          {accounts.length > 0 && (
+            <div>
+              <label className={labelCls}>Account (optional)</label>
+              <select value={form.accountId} onChange={(e) => setForm({ ...form, accountId: e.target.value })} className={inputCls}>
+                <option value="">Not linked to a specific account</option>
+                {accounts.map((a) => (
+                  <option key={a.id} value={a.id}>{a.name} ({formatMoney(a.currentBalance, sym)})</option>
+                ))}
+              </select>
+            </div>
+          )}
           <div>
             <label className={labelCls}>{t('common:description')}</label>
             <input value={form.description} onChange={(e) => setForm({ ...form, description: e.target.value })} className={inputCls} />
           </div>
           <div className="flex justify-end gap-2 pt-2">
-            <button type="button" onClick={() => setModalOpen(false)} className={secondaryBtnCls}>{t('common:cancel')}</button>
-            <button type="submit" className={primaryBtnCls}>{t('common:save')}</button>
+            <button type="button" onClick={() => { setModalOpen(false); setEditing(null); }} className={secondaryBtnCls}>{t('common:cancel')}</button>
+            <button type="submit" disabled={saving} className={primaryBtnCls}>{saving ? t('common:loading') : t('common:save')}</button>
           </div>
         </form>
       </Modal>
@@ -664,9 +832,12 @@ export const IncomePage: React.FC = () => {
 
 export const SalaryPage: React.FC = () => {
   const { t, i18n } = useTranslation(['finance', 'common']);
-  const { apiGet, apiPost, apiPut, apiDelete, showToast, triggerRefresh, prefs, pageParams, refreshKey } = useApp();
+  const { apiGet, apiPost, apiPut, apiDelete, showToast, triggerRefresh, prefs, pageParams, refreshKey, newIdempotencyKey } = useApp();
   const [rows, setRows] = useState<SalaryRec[]>([]);
+  const [accounts, setAccounts] = useState<FinAcct[]>([]);
   const [modalOpen, setModalOpen] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const idemRef = useRef<string>('');
   const [form, setForm] = useState({
     employeeName: '',
     salaryAmount: '',
@@ -676,35 +847,83 @@ export const SalaryPage: React.FC = () => {
     paymentDate: getTodayIST(),
     paymentMethod: 'bank_transfer',
     status: 'paid' as 'paid' | 'pending',
+    accountId: '',
     notes: '',
   });
 
   const load = async () => {
     try {
-      const data = await apiGet<SalaryRec[]>('/api/v1/salary');
+      const [data, accts] = await Promise.all([
+        apiGet<SalaryRec[]>('/api/v1/salary'),
+        apiGet<FinAcct[]>('/api/v1/accounts').catch(() => [] as FinAcct[]),
+      ]);
       setRows(data ?? []);
+      setAccounts(accts ?? []);
     } catch (err: any) {
       showToast(err.message, 'error');
     }
   };
 
   useEffect(() => { void load(); /* eslint-disable-next-line */ }, [refreshKey]);
-  useEffect(() => { if (pageParams?.openNew) setModalOpen(true); }, [pageParams?.openNew]);
+  useEffect(() => {
+    if (pageParams?.openNew) {
+      idemRef.current = newIdempotencyKey('sal');
+      setModalOpen(true);
+    }
+  }, [pageParams?.openNew, newIdempotencyKey]);
 
   const netPreview = Math.max(0, (Number(form.salaryAmount) || 0) + (Number(form.bonus) || 0) - (Number(form.deduction) || 0));
 
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (saving) return;
+    setSaving(true);
+    if (!idemRef.current) idemRef.current = newIdempotencyKey('sal');
     try {
-      await apiPost('/api/v1/salary', {
-        ...form,
-        salaryAmount: Number(form.salaryAmount),
-        bonus: Number(form.bonus) || 0,
-        deduction: Number(form.deduction) || 0,
-      });
+      await apiPost(
+        '/api/v1/salary',
+        {
+          employeeName: form.employeeName.trim(),
+          salaryAmount: Number(form.salaryAmount),
+          bonus: Number(form.bonus) || 0,
+          deduction: Number(form.deduction) || 0,
+          salaryPeriod: form.salaryPeriod,
+          paymentDate: form.paymentDate,
+          paymentMethod: form.paymentMethod,
+          status: form.status,
+          accountId: form.accountId ? Number(form.accountId) : null,
+          notes: form.notes || null,
+        },
+        { 'Idempotency-Key': idemRef.current }
+      );
+      idemRef.current = '';
       setModalOpen(false);
-      setForm({ employeeName: '', salaryAmount: '', bonus: '0', deduction: '0', salaryPeriod: getTodayIST().slice(0, 7), paymentDate: getTodayIST(), paymentMethod: 'bank_transfer', status: 'paid', notes: '' });
-      showToast(i18n.language === 'ta' ? 'சம்பளப் பதிவு சேமிக்கப்பட்டது' : 'Salary recorded');
+      setForm({ employeeName: '', salaryAmount: '', bonus: '0', deduction: '0', salaryPeriod: getTodayIST().slice(0, 7), paymentDate: getTodayIST(), paymentMethod: 'bank_transfer', status: 'paid', accountId: '', notes: '' });
+      showToast(i18n.language === 'ta' ? 'சம்பளப் பதிவு சேமிக்கப்பட்டது' : 'Salary recorded and verified');
+      triggerRefresh();
+      await load();
+    } catch (err: any) {
+      showToast(err.message, 'error');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const markPaid = async (id: number) => {
+    try {
+      await apiPut(`/api/v1/salary/${id}/mark-paid`);
+      showToast(i18n.language === 'ta' ? 'சம்பளம் செலுத்தியதாகக் குறிக்கப்பட்டது' : 'Salary marked as paid');
+      triggerRefresh();
+      await load();
+    } catch (err: any) {
+      showToast(err.message, 'error');
+    }
+  };
+
+  const archiveSalary = async (id: number) => {
+    try {
+      await apiDelete(`/api/v1/salary/${id}`);
+      showToast(i18n.language === 'ta' ? 'சம்பளப் பதிவு காப்பகப்படுத்தப்பட்டது' : 'Salary record archived', 'info');
       triggerRefresh();
       await load();
     } catch (err: any) {
@@ -721,7 +940,7 @@ export const SalaryPage: React.FC = () => {
       <PageHeader
         title={t('finance:salaryTitle')}
         actions={
-          <button onClick={() => setModalOpen(true)} className={primaryBtnCls}>
+          <button onClick={() => { idemRef.current = newIdempotencyKey('sal'); setModalOpen(true); }} className={primaryBtnCls}>
             <Plus className="w-4 h-4" />
             {t('finance:addSalary')}
           </button>
@@ -740,7 +959,7 @@ export const SalaryPage: React.FC = () => {
       </div>
 
       {rows.length === 0 ? (
-        <EmptyState title={t('common:noRecords')} action={<button onClick={() => setModalOpen(true)} className={primaryBtnCls}>{t('finance:addSalary')}</button>} />
+        <EmptyState title={t('common:noRecords')} action={<button onClick={() => { idemRef.current = newIdempotencyKey('sal'); setModalOpen(true); }} className={primaryBtnCls}>{t('finance:addSalary')}</button>} />
       ) : (
         <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] overflow-x-auto">
           <table className="w-full text-sm">
@@ -763,14 +982,14 @@ export const SalaryPage: React.FC = () => {
                   <td className="py-3 px-4 text-right whitespace-nowrap">
                     {r.status === 'pending' && (
                       <button
-                        onClick={() => void apiPut(`/api/v1/salary/${r.id}/mark-paid`).then(() => { triggerRefresh(); return load(); })}
+                        onClick={() => void markPaid(r.id)}
                         className="inline-flex items-center gap-1 text-xs font-semibold text-[var(--color-primary)] hover:underline mr-3 cursor-pointer"
                       >
                         <CheckCircle2 className="w-3.5 h-3.5" />
                         {t('finance:markPaid')}
                       </button>
                     )}
-                    <button onClick={() => void apiDelete(`/api/v1/salary/${r.id}`).then(() => { triggerRefresh(); return load(); })} className="p-2 text-[var(--text-muted)] hover:text-[var(--color-out)] cursor-pointer">
+                    <button onClick={() => void archiveSalary(r.id)} className="p-2 text-[var(--text-muted)] hover:text-[var(--color-out)] cursor-pointer">
                       <Trash2 className="w-4 h-4" />
                     </button>
                   </td>
@@ -781,7 +1000,7 @@ export const SalaryPage: React.FC = () => {
         </div>
       )}
 
-      <Modal open={modalOpen} onClose={() => setModalOpen(false)} title={t('finance:addSalary')}>
+      <Modal open={modalOpen} onClose={() => { if (!saving) setModalOpen(false); }} title={t('finance:addSalary')}>
         <form onSubmit={submit} className="space-y-4">
           <div>
             <label className={labelCls}>{t('finance:employeeName')}</label>
@@ -822,9 +1041,20 @@ export const SalaryPage: React.FC = () => {
               </select>
             </div>
           </div>
+          {accounts.length > 0 && (
+            <div>
+              <label className={labelCls}>Account (optional)</label>
+              <select value={form.accountId} onChange={(e) => setForm({ ...form, accountId: e.target.value })} className={inputCls}>
+                <option value="">Not linked to a specific account</option>
+                {accounts.map((a) => (
+                  <option key={a.id} value={a.id}>{a.name} ({formatMoney(a.currentBalance, sym)})</option>
+                ))}
+              </select>
+            </div>
+          )}
           <div className="flex justify-end gap-2 pt-2">
             <button type="button" onClick={() => setModalOpen(false)} className={secondaryBtnCls}>{t('common:cancel')}</button>
-            <button type="submit" className={primaryBtnCls}>{t('common:save')}</button>
+            <button type="submit" disabled={saving} className={primaryBtnCls}>{saving ? t('common:loading') : t('common:save')}</button>
           </div>
         </form>
       </Modal>
@@ -834,8 +1064,16 @@ export const SalaryPage: React.FC = () => {
 
 export const MyFinancePage: React.FC = () => {
   const { t } = useTranslation(['finance', 'dashboard']);
-  const { apiGet, navigate, prefs, refreshKey } = useApp();
+  const { apiGet, navigate, prefs, refreshKey, pageParams } = useApp();
   const [summary, setSummary] = useState<any>(null);
+  const [activeTab, setActiveTab] = useState<'overview' | 'budgets'>(
+    pageParams?.tab === 'budgets' ? 'budgets' : 'overview'
+  );
+
+  useEffect(() => {
+    if (pageParams?.tab === 'budgets') setActiveTab('budgets');
+    else if (pageParams?.tab === 'overview') setActiveTab('overview');
+  }, [pageParams?.tab]);
 
   useEffect(() => {
     void apiGet('/api/v1/dashboard').then((d) => setSummary(d?.summary)).catch(() => {});
@@ -851,24 +1089,58 @@ export const MyFinancePage: React.FC = () => {
   return (
     <div className="space-y-6">
       <PageHeader title={t('finance:myFinance')} subtitle={t('finance:myFinanceSub')} />
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
-        {sections.map((s) => {
-          const Icon = s.icon;
-          return (
-            <button
-              key={s.key}
-              onClick={() => navigate(s.key)}
-              className="text-left rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-6 hover:border-[var(--color-primary)] transition-colors cursor-pointer space-y-4"
-            >
-              <Icon className="w-6 h-6 text-[var(--color-primary)]" />
-              <div>
-                <p className="text-sm font-medium text-[var(--text-secondary)]">{s.title}</p>
-                <p className={`mt-1 text-3xl font-bold font-num ${s.tone}`}>{formatMoney(s.val, sym)}</p>
-              </div>
-            </button>
-          );
-        })}
+
+      {/* Finance Tabs: Overview | Monthly Budget Planning */}
+      <div className="inline-flex rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-1 gap-1" role="tablist">
+        <button
+          role="tab"
+          aria-selected={activeTab === 'overview'}
+          onClick={() => setActiveTab('overview')}
+          className={`px-4 py-2 rounded-lg text-sm font-semibold transition-colors cursor-pointer ${
+            activeTab === 'overview'
+              ? 'bg-[var(--color-primary)] text-white shadow-sm'
+              : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+          }`}
+        >
+          {t('finance:overviewTab')}
+        </button>
+        <button
+          role="tab"
+          aria-selected={activeTab === 'budgets'}
+          onClick={() => setActiveTab('budgets')}
+          className={`inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-sm font-semibold transition-colors cursor-pointer ${
+            activeTab === 'budgets'
+              ? 'bg-[var(--color-primary)] text-white shadow-sm'
+              : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+          }`}
+        >
+          <PiggyBank className="w-4 h-4" />
+          {t('finance:budgetPlannerTab')}
+        </button>
       </div>
+
+      {activeTab === 'budgets' ? (
+        <BudgetPlanningTab />
+      ) : (
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
+          {sections.map((s) => {
+            const Icon = s.icon;
+            return (
+              <button
+                key={s.key}
+                onClick={() => navigate(s.key)}
+                className="text-left rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-6 hover:border-[var(--color-primary)] transition-colors cursor-pointer space-y-4"
+              >
+                <Icon className="w-6 h-6 text-[var(--color-primary)]" />
+                <div>
+                  <p className="text-sm font-medium text-[var(--text-secondary)]">{s.title}</p>
+                  <p className={`mt-1 text-3xl font-bold font-num ${s.tone}`}>{formatMoney(s.val, sym)}</p>
+                </div>
+              </button>
+            );
+          })}
+        </div>
+      )}
     </div>
   );
 };

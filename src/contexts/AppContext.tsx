@@ -114,7 +114,7 @@ interface AppContextValue {
   lastSaveError: string | null;
   lastRequestId: string | null;
   apiGet: <T = any>(path: string) => Promise<T>;
-  apiPost: <T = any>(path: string, body?: any, headers?: Record<string, string>) => Promise<T>;
+  apiPost: <T = any>(path: string, body?: any, headers?: Record<string, string>, options?: { trackSaveStatus?: boolean }) => Promise<T>;
   apiPut: <T = any>(path: string, body?: any, headers?: Record<string, string>) => Promise<T>;
   apiDelete: <T = any>(path: string) => Promise<T>;
   newIdempotencyKey: (prefix?: string) => string;
@@ -372,22 +372,30 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return (await parseResponse(res, path, 'GET', false)) as T;
   }, [fetchWithTimeout, parseResponse]);
 
-  const apiPost = useCallback(async <T = any>(path: string, body?: any, headers?: Record<string, string>): Promise<T> => {
+  const apiPost = useCallback(async <T = any>(
+    path: string,
+    body?: any,
+    headers?: Record<string, string>,
+    options?: { trackSaveStatus?: boolean }
+  ): Promise<T> => {
+    const track = options?.trackSaveStatus !== false;
     if (typeof navigator !== 'undefined' && !navigator.onLine) {
-      setSaveStatus('offline');
+      if (track) setSaveStatus('offline');
       throw new Error('Offline — cannot confirm save until connection is restored.');
     }
-    setSaveStatus('saving');
-    setLastSaveError(null);
+    if (track) {
+      setSaveStatus('saving');
+      setLastSaveError(null);
+    }
     try {
       const res = await fetchWithTimeout(path, {
         method: 'POST',
         headers,
         body: body !== undefined ? JSON.stringify(body) : undefined,
       });
-      return (await parseResponse(res, path, 'POST', true)) as T;
+      return (await parseResponse(res, path, 'POST', track)) as T;
     } catch (err: any) {
-      if (!(err instanceof ApiConflictError)) {
+      if (track && !(err instanceof ApiConflictError)) {
         setSaveStatus(!navigator.onLine ? 'offline' : 'failed');
         setLastSaveError(err?.message || 'Save failed');
       }

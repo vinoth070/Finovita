@@ -5,7 +5,8 @@ import cors from 'cors';
 import helmet from 'helmet';
 import rateLimit from 'express-rate-limit';
 import { sql } from 'drizzle-orm';
-import { db } from '../src/db/index.ts';
+import { db, isDbConfigured } from '../src/db/index.ts';
+import { fail, handleDbError } from './utils/http.ts';
 import financeRoutes from './routes/finance.routes.ts';
 import lendingRoutes from './routes/lending.routes.ts';
 import insightsRoutes from './routes/insights.routes.ts';
@@ -62,14 +63,17 @@ export function createApiApp() {
   // Genuine health check endpoint verifying PostgreSQL connectivity (no secrets leaked)
   const healthHandler = async (_req: express.Request, res: express.Response) => {
     const started = Date.now();
+    const configured = isDbConfigured();
     let dbOk = false;
     let latencyMs: number | null = null;
-    try {
-      await db.execute(sql`SELECT 1 AS ok`);
-      dbOk = true;
-      latencyMs = Date.now() - started;
-    } catch (err) {
-      console.error('Health check DB ping failed:', err);
+    if (configured) {
+      try {
+        await db.execute(sql`SELECT 1 AS ok`);
+        dbOk = true;
+        latencyMs = Date.now() - started;
+      } catch (err) {
+        console.error('Health check DB ping failed:', err);
+      }
     }
 
     const status = dbOk ? 200 : 503;
@@ -80,6 +84,7 @@ export function createApiApp() {
         service: 'FINOVITA',
         version: '3.2.0',
         api: 'online',
+        databaseConfigured: configured,
         database: dbOk ? 'connected' : 'unavailable',
         databaseLatencyMs: latencyMs,
         timestamp: new Date().toISOString(),
@@ -89,7 +94,9 @@ export function createApiApp() {
         ? {
             error: {
               code: 'DB_UNAVAILABLE',
-              message: 'Database connection unavailable. Financial saves cannot currently be confirmed.',
+              message: configured
+                ? 'Database connection unavailable. Financial saves cannot currently be confirmed.'
+                : 'Database environment variables are not configured on this deployment.',
               requestId: res.locals.requestId ?? null,
             },
           }
@@ -134,16 +141,16 @@ export function createApiApp() {
   });
 
   // Centralized error handler (never exposes stack traces or credentials)
-  app.use((err: unknown, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
-    console.error('Unhandled API error:', err);
-    res.status(500).json({
-      success: false,
-      error: {
-        code: 'INTERNAL_ERROR',
-        message: 'An unexpected server error occurred. Please retry.',
-        requestId: res.locals?.requestId ?? null,
-      },
-    });
+  app.use((err: any, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
+    if (err?.type === 'entity.parse.failed' || err instanceof SyntaxError) {
+      fail(res, 'INVALID_JSON', 'Request body contains invalid JSON.', 400);
+      return;
+    }
+    if (err?.type === 'entity.too.large') {
+      fail(res, 'PAYLOAD_TOO_LARGE', 'Upload is too large (max 5 MB). Please use a smaller image.', 413);
+      return;
+    }
+    handleDbError(res, err, 'An unexpected server error occurred. Please retry.');
   });
 
   return app;

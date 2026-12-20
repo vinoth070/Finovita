@@ -17,17 +17,20 @@ import {
 import { requireAuth, type AuthRequest } from '../../src/middleware/auth.ts';
 import { calculateInterest } from '../services/interest.service.ts';
 import { computeMissedCarryover, generateScheduleRows } from '../services/schedule.service.ts';
-import { recordAuditLog, recordLedgerTransaction } from '../services/ledger.service.ts';
+import {
+  findIdempotencyResponse,
+  recomputeDailySnapshot,
+  recordAuditLog,
+  recordLedgerTransaction,
+  recordVersionSnapshot,
+  storeIdempotencyResponse,
+} from '../services/ledger.service.ts';
 import { addMoney, moneyStr, num, safePercent, subMoney } from '../utils/money.ts';
 import { addPeriod, calendarDaysDiff, todayInTimezone } from '../utils/dates.ts';
+import { fail, failValidation, getIdemKey, handleDbError, ok } from '../utils/http.ts';
 
 const router = Router();
 router.use(requireAuth);
-
-const ok = (res: any, data: any, message = 'OK', status = 200) =>
-  res.status(status).json({ success: true, data, message });
-const fail = (res: any, code: string, message: string, status = 400) =>
-  res.status(status).json({ success: false, error: { code, message } });
 
 // --- Interest Calculator Preview ---
 const interestPreviewSchema = z.object({
@@ -46,7 +49,7 @@ const interestPreviewSchema = z.object({
 
 router.post('/interest/preview', (req, res) => {
   const parsed = interestPreviewSchema.safeParse(req.body);
-  if (!parsed.success) return fail(res, 'VALIDATION_ERROR', 'Invalid interest calculation input');
+  if (!parsed.success) return failValidation(res, parsed.error);
   const result = calculateInterest(parsed.data);
   ok(res, result);
 });
@@ -159,23 +162,38 @@ router.get('/customers/:id', async (req: AuthRequest, res) => {
 
 router.post('/customers', async (req: AuthRequest, res) => {
   const parsed = customerSchema.safeParse(req.body);
-  if (!parsed.success) return fail(res, 'VALIDATION_ERROR', 'Invalid customer details');
+  if (!parsed.success) return failValidation(res, parsed.error);
+  const idemKey = getIdemKey(req);
   try {
-    const [created] = await db
-      .insert(customers)
-      .values({ userId: req.dbUserId!, ...parsed.data })
-      .returning();
-    await recordAuditLog(db, {
-      userId: req.dbUserId!,
-      action: 'create',
-      entityType: 'customer',
-      entityId: created.id,
-      summary: `Created customer "${created.name}"`,
+    const cached = await findIdempotencyResponse(req.dbUserId!, idemKey, db);
+    if (cached) return res.status(cached.responseStatus).json(cached.responseBody);
+
+    const body = await db.transaction(async (tx) => {
+      const [created] = await tx
+        .insert(customers)
+        .values({ userId: req.dbUserId!, ...parsed.data })
+        .returning();
+      await recordAuditLog(tx, {
+        userId: req.dbUserId!,
+        action: 'CREATE',
+        entityType: 'customer',
+        entityId: created.id,
+        summary: `Created customer "${created.name}"`,
+        metadata: { requestId: res.locals?.requestId ?? null },
+      });
+      const resp = {
+        success: true,
+        data: created,
+        message: 'Customer created',
+        savedAt: new Date().toISOString(),
+        requestId: res.locals?.requestId ?? null,
+      };
+      await storeIdempotencyResponse(tx, req.dbUserId!, idemKey, 'POST /customers', 201, resp);
+      return resp;
     });
-    ok(res, created, 'Customer created', 201);
+    res.status(201).json(body);
   } catch (err) {
-    console.error('POST /customers failed:', err);
-    fail(res, 'DB_ERROR', 'Failed to create customer', 500);
+    handleDbError(res, err, 'Failed to create customer');
   }
 });
 
@@ -295,14 +313,19 @@ router.get('/lending', async (req: AuthRequest, res) => {
 
 router.post('/lending', async (req: AuthRequest, res) => {
   const parsed = lendingSchema.safeParse(req.body);
-  if (!parsed.success) return fail(res, 'VALIDATION_ERROR', 'Invalid lending account payload');
+  if (!parsed.success) return failValidation(res, parsed.error);
   const d = parsed.data;
   if (!d.customerId && !d.newCustomerName) {
     return fail(res, 'VALIDATION_ERROR', 'Select an existing customer or enter a new customer name');
   }
+  const idemKey = getIdemKey(req);
+  const reqId = res.locals?.requestId ?? null;
 
   try {
-    const result = await db.transaction(async (tx) => {
+    const cached = await findIdempotencyResponse(req.dbUserId!, idemKey, db);
+    if (cached) return res.status(cached.responseStatus).json(cached.responseBody);
+
+    const responseBody = await db.transaction(async (tx) => {
       const userId = req.dbUserId!;
       let customerId = d.customerId;
       let customerName = '';
@@ -432,22 +455,44 @@ router.post('/lending', async (req: AuthRequest, res) => {
         ],
       });
 
+      await recordVersionSnapshot(tx, {
+        userId,
+        entityType: 'lending',
+        entityId: loan.id,
+        versionNumber: 1,
+        actionType: 'CREATE',
+        newRecord: loan as unknown as Record<string, unknown>,
+        transactionDate: d.lendingDate,
+        requestId: reqId,
+        actorEmail: req.user?.email ?? null,
+      });
+
       await recordAuditLog(tx, {
         userId,
-        action: 'create',
+        action: 'CREATE',
         entityType: 'lending',
         entityId: loan.id,
         summary: `Created lending account ${accountCode} for ${customerName}: Principal ${moneyStr(calc.principal)}, Total Target ${moneyStr(calc.totalRepayment)}`,
+        metadata: { requestId: reqId },
       });
 
-      return { loan, calculation: calc };
+      await recomputeDailySnapshot(tx, userId, d.lendingDate);
+
+      const resp = {
+        success: true,
+        data: { loan, calculation: calc },
+        message: 'Lending account created and verified',
+        savedAt: new Date().toISOString(),
+        requestId: reqId,
+      };
+      await storeIdempotencyResponse(tx, userId, idemKey, 'POST /lending', 201, resp);
+      return resp;
     });
 
-    ok(res, result, 'Lending account created', 201);
+    res.status(201).json(responseBody);
   } catch (err: any) {
     if (err?.message === 'CUSTOMER_NOT_FOUND') return fail(res, 'NOT_FOUND', 'Customer not found', 404);
-    console.error('POST /lending failed:', err);
-    fail(res, 'DB_ERROR', 'Failed to create lending account', 500);
+    handleDbError(res, err, 'Failed to create lending account');
   }
 });
 
@@ -509,10 +554,15 @@ router.get('/borrowing', async (req: AuthRequest, res) => {
 
 router.post('/borrowing', async (req: AuthRequest, res) => {
   const parsed = borrowingSchema.safeParse(req.body);
-  if (!parsed.success) return fail(res, 'VALIDATION_ERROR', 'Invalid borrowing payload');
+  if (!parsed.success) return failValidation(res, parsed.error);
   const d = parsed.data;
+  const idemKey = getIdemKey(req);
+  const reqId = res.locals?.requestId ?? null;
   try {
-    const result = await db.transaction(async (tx) => {
+    const cached = await findIdempotencyResponse(req.dbUserId!, idemKey, db);
+    if (cached) return res.status(cached.responseStatus).json(cached.responseBody);
+
+    const responseBody = await db.transaction(async (tx) => {
       const userId = req.dbUserId!;
       const calc = calculateInterest({
         principal: d.borrowedAmount,
@@ -600,20 +650,42 @@ router.post('/borrowing', async (req: AuthRequest, res) => {
         ],
       });
 
+      await recordVersionSnapshot(tx, {
+        userId,
+        entityType: 'borrowing',
+        entityId: borrow.id,
+        versionNumber: 1,
+        actionType: 'CREATE',
+        newRecord: borrow as unknown as Record<string, unknown>,
+        transactionDate: d.borrowingDate,
+        requestId: reqId,
+        actorEmail: req.user?.email ?? null,
+      });
+
       await recordAuditLog(tx, {
         userId,
-        action: 'create',
+        action: 'CREATE',
         entityType: 'borrowing',
         entityId: borrow.id,
         summary: `Created borrowing account ${accountCode} from ${d.lenderName}: ${moneyStr(calc.principal)}`,
+        metadata: { requestId: reqId },
       });
 
-      return { borrowing: borrow, calculation: calc };
+      await recomputeDailySnapshot(tx, userId, d.borrowingDate);
+
+      const resp = {
+        success: true,
+        data: { borrowing: borrow, calculation: calc },
+        message: 'Borrowing account created and verified',
+        savedAt: new Date().toISOString(),
+        requestId: reqId,
+      };
+      await storeIdempotencyResponse(tx, userId, idemKey, 'POST /borrowing', 201, resp);
+      return resp;
     });
-    ok(res, result, 'Borrowing account created', 201);
+    res.status(201).json(responseBody);
   } catch (err) {
-    console.error('POST /borrowing failed:', err);
-    fail(res, 'DB_ERROR', 'Failed to create borrowing account', 500);
+    handleDbError(res, err, 'Failed to create borrowing account');
   }
 });
 
@@ -655,7 +727,7 @@ router.get('/payments', async (req: AuthRequest, res) => {
 
 router.post('/payments', async (req: AuthRequest, res) => {
   const parsed = paymentSchema.safeParse(req.body);
-  if (!parsed.success) return fail(res, 'VALIDATION_ERROR', 'Invalid payment payload');
+  if (!parsed.success) return failValidation(res, parsed.error);
   const d = parsed.data;
   if (d.direction === 'received' && !d.lendingAccountId) {
     return fail(res, 'VALIDATION_ERROR', 'Lending account is required for received payment');
@@ -664,7 +736,8 @@ router.post('/payments', async (req: AuthRequest, res) => {
     return fail(res, 'VALIDATION_ERROR', 'Borrowing account is required for outgoing repayment');
   }
 
-  const idemKey = d.idempotencyKey || (typeof req.headers['idempotency-key'] === 'string' ? req.headers['idempotency-key'] : null);
+  const idemKey = getIdemKey(req, d.idempotencyKey) ?? null;
+  const reqId = res.locals?.requestId ?? null;
 
   try {
     const userId = req.dbUserId!;
@@ -679,8 +752,9 @@ router.post('/payments', async (req: AuthRequest, res) => {
       }
     }
 
-    const result = await db.transaction(async (tx) => {
-      if (d.direction === 'received') {
+    const txResult = await db.transaction(async (tx) => {
+      const result = await (async () => {
+        if (d.direction === 'received') {
         const [loan] = await tx
           .select()
           .from(lendingAccounts)
@@ -964,16 +1038,23 @@ router.post('/payments', async (req: AuthRequest, res) => {
 
         return { payment, account: updatedBorrow };
       }
+      })();
+      await recomputeDailySnapshot(tx, userId, d.paymentDate);
+
+      const responseBody = {
+        success: true,
+        data: result,
+        message: 'Payment recorded and verified',
+        savedAt: new Date().toISOString(),
+        requestId: reqId,
+      };
+      if (idemKey) {
+        await storeIdempotencyResponse(tx, userId, idemKey, 'POST /payments', 201, responseBody);
+      }
+      return responseBody;
     });
 
-    const body = { success: true, data: result, message: 'Payment recorded successfully' };
-    if (idemKey) {
-      await db
-        .insert(idempotencyRecords)
-        .values({ userId, key: idemKey, endpoint: 'POST /payments', responseStatus: 201, responseBody: body })
-        .onConflictDoNothing();
-    }
-    res.status(201).json(body);
+    res.status(201).json(txResult);
   } catch (err: any) {
     if (err?.message === 'LOAN_NOT_FOUND') return fail(res, 'NOT_FOUND', 'Lending account not found', 404);
     if (err?.message === 'BORROW_NOT_FOUND') return fail(res, 'NOT_FOUND', 'Borrowing account not found', 404);
@@ -981,8 +1062,7 @@ router.post('/payments', async (req: AuthRequest, res) => {
     if (err?.message?.startsWith('AMOUNT_EXCEEDS_OUTSTANDING:')) {
       return fail(res, 'EXCEEDS_BALANCE', `Amount exceeds remaining balance of ${err.message.split(':')[1]}`, 400);
     }
-    console.error('POST /payments failed:', err);
-    fail(res, 'DB_ERROR', 'Payment could not be processed', 500);
+    handleDbError(res, err, 'Payment could not be processed. No changes were confirmed.');
   }
 });
 
@@ -1026,7 +1106,7 @@ router.post('/payments/:id/reverse', async (req: AuthRequest, res) => {
         .returning();
 
       if (orig.lendingAccountId) {
-        const [loan] = await tx.select().from(lendingAccounts).where(eq(lendingAccounts.id, orig.lendingAccountId)).limit(1);
+        const [loan] = await tx.select().from(lendingAccounts).where(and(eq(lendingAccounts.id, orig.lendingAccountId), eq(lendingAccounts.userId, userId))).limit(1);
         if (loan) {
           await tx
             .update(lendingAccounts)
@@ -1039,10 +1119,10 @@ router.post('/payments/:id/reverse', async (req: AuthRequest, res) => {
               status: 'active',
               updatedAt: new Date(),
             })
-            .where(eq(lendingAccounts.id, loan.id));
+            .where(and(eq(lendingAccounts.id, loan.id), eq(lendingAccounts.userId, userId)));
         }
       } else if (orig.borrowingAccountId) {
-        const [borrow] = await tx.select().from(borrowingAccounts).where(eq(borrowingAccounts.id, orig.borrowingAccountId)).limit(1);
+        const [borrow] = await tx.select().from(borrowingAccounts).where(and(eq(borrowingAccounts.id, orig.borrowingAccountId), eq(borrowingAccounts.userId, userId))).limit(1);
         if (borrow) {
           await tx
             .update(borrowingAccounts)
@@ -1055,7 +1135,7 @@ router.post('/payments/:id/reverse', async (req: AuthRequest, res) => {
               status: 'active',
               updatedAt: new Date(),
             })
-            .where(eq(borrowingAccounts.id, borrow.id));
+            .where(and(eq(borrowingAccounts.id, borrow.id), eq(borrowingAccounts.userId, userId)));
         }
       }
 

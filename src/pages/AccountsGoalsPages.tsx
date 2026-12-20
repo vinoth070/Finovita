@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Plus,
   CreditCard,
@@ -265,7 +265,15 @@ export const AccountsPage: React.FC = () => {
                     <History className="w-3.5 h-3.5" /> History
                   </button>
                   <button
-                    onClick={() => void apiDelete(`/api/v1/accounts/${a.id}`).then(() => { triggerRefresh(); return load(); })}
+                    onClick={() => {
+                      void apiDelete(`/api/v1/accounts/${a.id}`)
+                        .then(() => {
+                          showToast('Account archived', 'info');
+                          triggerRefresh();
+                          return load();
+                        })
+                        .catch((err: any) => showToast(err.message, 'error'));
+                    }}
                     className="p-1 text-[var(--text-muted)] hover:text-[var(--color-out)] cursor-pointer"
                     aria-label="Archive account"
                   >
@@ -434,6 +442,9 @@ export const GoalsPage: React.FC = () => {
   const [createOpen, setCreateOpen] = useState(false);
   const [contribGoal, setContribGoal] = useState<GoalRec | null>(null);
   const [historyTarget, setHistoryTarget] = useState<{ id: number; title: string } | null>(null);
+  const [saving, setSaving] = useState(false);
+  const goalIdemRef = useRef<string>('');
+  const contribIdemRef = useRef<string>('');
   const [form, setForm] = useState({ title: '', category: 'savings', targetAmount: '', currentAmount: '0', targetDate: '', notes: '' });
   const [contrib, setContrib] = useState({ amount: '', contributionDate: getTodayIST(), notes: '' });
 
@@ -448,11 +459,17 @@ export const GoalsPage: React.FC = () => {
 
   useEffect(() => { void load(); /* eslint-disable-next-line */ }, [refreshKey]);
   useEffect(() => {
-    if (pageParams?.openNew) setCreateOpen(true);
-  }, [pageParams?.openNew]);
+    if (pageParams?.openNew) {
+      goalIdemRef.current = newIdempotencyKey('goal');
+      setCreateOpen(true);
+    }
+  }, [pageParams?.openNew, newIdempotencyKey]);
 
   const submitGoal = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (saving) return;
+    if (!goalIdemRef.current) goalIdemRef.current = newIdempotencyKey('goal');
+    setSaving(true);
     try {
       await apiPost('/api/v1/goals', {
         title: form.title.trim(),
@@ -461,7 +478,8 @@ export const GoalsPage: React.FC = () => {
         currentAmount: Number(form.currentAmount) || 0,
         targetDate: form.targetDate || null,
         notes: form.notes || null,
-      });
+      }, { 'Idempotency-Key': goalIdemRef.current });
+      goalIdemRef.current = '';
       setCreateOpen(false);
       setForm({ title: '', category: 'savings', targetAmount: '', currentAmount: '0', targetDate: '', notes: '' });
       showToast('Financial goal saved');
@@ -469,12 +487,16 @@ export const GoalsPage: React.FC = () => {
       await load();
     } catch (err: any) {
       showToast(err.message, 'error');
+    } finally {
+      setSaving(false);
     }
   };
 
   const submitContrib = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!contribGoal) return;
+    if (!contribGoal || saving) return;
+    if (!contribIdemRef.current) contribIdemRef.current = newIdempotencyKey('gcon');
+    setSaving(true);
     try {
       await apiPost(
         `/api/v1/goals/${contribGoal.id}/contribute`,
@@ -483,11 +505,25 @@ export const GoalsPage: React.FC = () => {
           contributionDate: contrib.contributionDate,
           notes: contrib.notes || null,
         },
-        { 'Idempotency-Key': newIdempotencyKey('goal') }
+        { 'Idempotency-Key': contribIdemRef.current }
       );
+      contribIdemRef.current = '';
       setContribGoal(null);
       setContrib({ amount: '', contributionDate: getTodayIST(), notes: '' });
       showToast('Contribution recorded and verified');
+      triggerRefresh();
+      await load();
+    } catch (err: any) {
+      showToast(err.message, 'error');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const archiveGoal = async (id: number) => {
+    try {
+      await apiDelete(`/api/v1/goals/${id}`);
+      showToast('Goal archived', 'info');
       triggerRefresh();
       await load();
     } catch (err: any) {
@@ -543,14 +579,14 @@ export const GoalsPage: React.FC = () => {
               </div>
 
               <div className="flex items-center justify-between pt-3 border-t border-[var(--border-subtle)] text-xs">
-                <button onClick={() => setContribGoal(g)} className="text-[var(--color-primary)] font-semibold hover:underline cursor-pointer">
+                <button onClick={() => { contribIdemRef.current = newIdempotencyKey('gcon'); setContribGoal(g); }} className="text-[var(--color-primary)] font-semibold hover:underline cursor-pointer">
                   + Add Contribution
                 </button>
                 <div className="flex items-center gap-2">
                   <button onClick={() => setHistoryTarget({ id: g.id, title: `History: ${g.title}` })} className="text-[var(--text-secondary)] hover:text-[var(--text-primary)] inline-flex items-center gap-1 cursor-pointer">
                     <History className="w-3.5 h-3.5" /> History
                   </button>
-                  <button onClick={() => void apiDelete(`/api/v1/goals/${g.id}`).then(load)} className="p-1 text-[var(--text-muted)] hover:text-[var(--color-out)] cursor-pointer">
+                  <button onClick={() => void archiveGoal(g.id)} className="p-1 text-[var(--text-muted)] hover:text-[var(--color-out)] cursor-pointer">
                     <Trash2 className="w-3.5 h-3.5" />
                   </button>
                 </div>
@@ -596,7 +632,7 @@ export const GoalsPage: React.FC = () => {
           </div>
           <div className="flex justify-end gap-2 pt-2">
             <button type="button" onClick={() => setCreateOpen(false)} className={secondaryBtnCls}>Cancel</button>
-            <button type="submit" className={primaryBtnCls}>Save Goal</button>
+            <button type="submit" disabled={saving} className={primaryBtnCls}>{saving ? 'Saving...' : 'Save Goal'}</button>
           </div>
         </form>
       </Modal>
@@ -617,7 +653,7 @@ export const GoalsPage: React.FC = () => {
           </div>
           <div className="flex justify-end gap-2 pt-2">
             <button type="button" onClick={() => setContribGoal(null)} className={secondaryBtnCls}>Cancel</button>
-            <button type="submit" className={primaryBtnCls}>Save Contribution</button>
+            <button type="submit" disabled={saving} className={primaryBtnCls}>{saving ? 'Saving...' : 'Save Contribution'}</button>
           </div>
         </form>
       </Modal>

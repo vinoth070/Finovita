@@ -44,5 +44,20 @@
   "totalSalaryPaid": "செலுத்திய சம்பளம்",
   "totalSalaryPending": "நிலுவை சம்பளம்",
   "highestExpense": "அதிகபட்ச செலவு",
-  "averageExpense": "சராசரி செலவு"
+  "averageExpense": "சராசரி செலவு",
+  "overviewTab": "மேலோட்டம்",
+  "budgetPlannerTab": "மாதாந்திர பட்ஜெட்",
+  "budgetPlannerSub": "மாதாந்திர மற்றும் வகை வாரியான செலவு வரம்புகளையும் எச்சரிக்கைகளையும் அமைக்கவும்.",
+  "budgetMonth": "திட்ட மாதம்",
+  "totalPlannedBudget": "மொத்த பட்ஜெட் வரம்பு",
+  "totalBudgetSpent": "இந்த மாத செலவு",
+  "totalBudgetRemaining": "மீதமுள்ள பட்ஜெட்",
+  "budgetAlertsSummary": "எச்சரிக்கை நிலை",
+  "onTrack": "கட்டுப்பாட்டில்",
+  "warningThreshold": "எச்சரிக்கை அளவு (%)",
+  "selectCategory": "இணைக்கப்பட்ட வகை",
+  "editBudget": "பட்ஜெட் திருத்து",
+  "quickAddCategories": "வரம்பு இல்லாத வகைகள்",
+  "matchedExpenses": "செலவுகள்",
+  "openBudgetPlanner": "மாதாந்திர பட்ஜெட்"
 }

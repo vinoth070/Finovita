@@ -19,6 +19,7 @@ import {
 import { requireAuth, type AuthRequest } from '../../src/middleware/auth.ts';
 import { addMoney, moneyStr, num, subMoney } from '../utils/money.ts';
 import { todayInTimezone } from '../utils/dates.ts';
+import { fail, failValidation, getIdemKey, handleDbError, ok } from '../utils/http.ts';
 import {
   findIdempotencyResponse,
   recomputeDailySnapshot,
@@ -30,26 +31,6 @@ import {
 
 const router = Router();
 router.use(requireAuth);
-
-const ok = (res: any, data: any, message = 'OK', status = 200) =>
-  res.status(status).json({
-    success: true,
-    data,
-    message,
-    savedAt: new Date().toISOString(),
-    requestId: res.locals?.requestId ?? null,
-  });
-
-const fail = (res: any, code: string, message: string, status = 400, extra?: Record<string, unknown>) =>
-  res.status(status).json({
-    success: false,
-    error: { code, message, requestId: res.locals?.requestId ?? null, ...extra },
-  });
-
-const getIdemKey = (req: AuthRequest): string | undefined => {
-  const h = req.header('Idempotency-Key') || req.header('x-idempotency-key');
-  return h && h.trim().length >= 6 ? h.trim().slice(0, 128) : undefined;
-};
 
 // --- Financial Accounts ---
 const accountSchema = z.object({
@@ -605,11 +586,15 @@ router.get('/goals', async (req: AuthRequest, res) => {
 
 router.post('/goals', async (req: AuthRequest, res) => {
   const parsed = goalSchema.safeParse(req.body);
-  if (!parsed.success) return fail(res, 'VALIDATION_ERROR', 'Invalid goal details');
+  if (!parsed.success) return failValidation(res, parsed.error);
   const d = parsed.data;
+  const idemKey = getIdemKey(req);
   const reqId = res.locals?.requestId ?? null;
   try {
-    const created = await db.transaction(async (tx) => {
+    const cached = await findIdempotencyResponse(req.dbUserId!, idemKey, db);
+    if (cached) return res.status(cached.responseStatus).json(cached.responseBody);
+
+    const responseBody = await db.transaction(async (tx) => {
       const [row] = await tx
         .insert(financialGoals)
         .values({
@@ -644,13 +629,22 @@ router.post('/goals', async (req: AuthRequest, res) => {
         entityType: 'goal',
         entityId: row.id,
         summary: `Created goal "${row.title}" target ${row.targetAmount}`,
+        metadata: { requestId: reqId },
       });
-      return row;
+
+      const resp = {
+        success: true,
+        data: row,
+        message: 'Financial goal created and verified',
+        savedAt: new Date().toISOString(),
+        requestId: reqId,
+      };
+      await storeIdempotencyResponse(tx, req.dbUserId!, idemKey, 'POST /goals', 201, resp);
+      return resp;
     });
-    ok(res, created, 'Financial goal created', 201);
+    res.status(201).json(responseBody);
   } catch (err) {
-    console.error('POST /goals failed:', err);
-    fail(res, 'DB_ERROR', 'Failed to create financial goal', 500);
+    handleDbError(res, err, 'Failed to create financial goal');
   }
 });
 
@@ -683,6 +677,19 @@ router.post('/goals/:id/contribute', async (req: AuthRequest, res) => {
         .limit(1);
       if (!goal) throw new Error('NOT_FOUND');
 
+      if (d.accountId) {
+        const [acct] = await tx
+          .select()
+          .from(financialAccounts)
+          .where(and(eq(financialAccounts.id, d.accountId), eq(financialAccounts.userId, userId)))
+          .limit(1);
+        if (!acct) throw new Error('ACCOUNT_NOT_FOUND');
+        await tx
+          .update(financialAccounts)
+          .set({ currentBalance: moneyStr(subMoney(num(acct.currentBalance), d.amount)), updatedAt: new Date() })
+          .where(and(eq(financialAccounts.id, acct.id), eq(financialAccounts.userId, userId)));
+      }
+
       const [contrib] = await tx
         .insert(goalContributions)
         .values({
@@ -707,7 +714,7 @@ router.post('/goals/:id/contribute', async (req: AuthRequest, res) => {
           updatedAt: new Date(),
           updatedBy: req.user?.email ?? null,
         })
-        .where(eq(financialGoals.id, goalId))
+        .where(and(eq(financialGoals.id, goalId), eq(financialGoals.userId, userId)))
         .returning();
 
       await recordVersionSnapshot(tx, {
@@ -724,10 +731,19 @@ router.post('/goals/:id/contribute', async (req: AuthRequest, res) => {
         actorEmail: req.user?.email ?? null,
       });
 
+      await recordAuditLog(tx, {
+        userId,
+        action: 'UPDATE',
+        entityType: 'goal',
+        entityId: goalId,
+        summary: `Added contribution of ${moneyStr(d.amount)} to goal "${goal.title}"`,
+        metadata: { requestId: reqId, contributionId: contrib.id },
+      });
+
       const responseBody = {
         success: true,
         data: { goal: updatedGoal, contribution: contrib },
-        message: 'Contribution saved',
+        message: 'Contribution saved and verified',
         savedAt: new Date().toISOString(),
         requestId: reqId,
       };
@@ -737,23 +753,45 @@ router.post('/goals/:id/contribute', async (req: AuthRequest, res) => {
     res.status(201).json(out);
   } catch (err: any) {
     if (err?.message === 'NOT_FOUND') return fail(res, 'NOT_FOUND', 'Goal not found', 404);
-    console.error('POST /goals/:id/contribute failed:', err);
-    fail(res, 'DB_ERROR', 'Failed to record contribution', 500);
+    if (err?.message === 'ACCOUNT_NOT_FOUND') return fail(res, 'NOT_FOUND', 'Selected funding account not found', 404);
+    handleDbError(res, err, 'Failed to record contribution');
   }
 });
 
 router.delete('/goals/:id', async (req: AuthRequest, res) => {
   const id = Number(req.params.id);
   if (!Number.isInteger(id) || id <= 0) return fail(res, 'INVALID_ID', 'Invalid ID');
+  const reqId = res.locals?.requestId ?? null;
   try {
-    await db
-      .update(financialGoals)
-      .set({ isArchived: true, updatedAt: new Date() })
-      .where(and(eq(financialGoals.id, id), eq(financialGoals.userId, req.dbUserId!)));
+    const archived = await db.transaction(async (tx) => {
+      const userId = req.dbUserId!;
+      const [existing] = await tx
+        .select()
+        .from(financialGoals)
+        .where(and(eq(financialGoals.id, id), eq(financialGoals.userId, userId)))
+        .limit(1);
+      if (!existing) return null;
+
+      const [row] = await tx
+        .update(financialGoals)
+        .set({ isArchived: true, recordVersion: existing.recordVersion + 1, updatedAt: new Date(), updatedBy: req.user?.email ?? null })
+        .where(and(eq(financialGoals.id, id), eq(financialGoals.userId, userId)))
+        .returning();
+
+      await recordAuditLog(tx, {
+        userId,
+        action: 'ARCHIVE',
+        entityType: 'goal',
+        entityId: id,
+        summary: `Archived goal "${existing.title}"`,
+        metadata: { requestId: reqId },
+      });
+      return row;
+    });
+    if (!archived) return fail(res, 'NOT_FOUND', 'Goal not found', 404);
     ok(res, { id }, 'Goal archived');
   } catch (err) {
-    console.error('DELETE /goals/:id failed:', err);
-    fail(res, 'DB_ERROR', 'Failed to archive goal', 500);
+    handleDbError(res, err, 'Failed to archive goal');
   }
 });
 
@@ -907,6 +945,70 @@ router.get('/system-health', async (req: AuthRequest, res) => {
         databaseStatus: 'unavailable',
       },
     });
+  }
+});
+
+// --- Authenticated Save Diagnostics Endpoint (no secrets, connection strings, or stack traces) ---
+router.get('/diagnostics/save', async (req: AuthRequest, res) => {
+  const started = Date.now();
+  const REQUIRED_TABLES = [
+    'users',
+    'user_preferences',
+    'categories',
+    'budgets',
+    'expenses',
+    'income_records',
+    'salary_records',
+    'financial_accounts',
+    'account_transfers',
+    'financial_goals',
+    'goal_contributions',
+    'lending_accounts',
+    'borrowing_accounts',
+    'payments',
+    'payment_schedules',
+    'transactions',
+    'transaction_entries',
+    'record_versions',
+    'audit_logs',
+    'idempotency_records',
+    'daily_balance_snapshots',
+  ];
+  try {
+    const userId = req.dbUserId!;
+    const tableRes = await db.execute(
+      sql`SELECT table_name FROM information_schema.tables WHERE table_schema = 'public'`
+    );
+    const present = new Set((tableRes.rows ?? []).map((r: any) => String(r.table_name)));
+    const missingTables = REQUIRED_TABLES.filter((t) => !present.has(t));
+
+    const [expCount, incCount, salCount, payCount, auditLast] = await Promise.all([
+      db.select({ count: sql<number>`count(*)::int` }).from(expenses).where(and(eq(expenses.userId, userId), eq(expenses.isArchived, false))),
+      db.select({ count: sql<number>`count(*)::int` }).from(incomeRecords).where(and(eq(incomeRecords.userId, userId), eq(incomeRecords.isArchived, false))),
+      db.select({ count: sql<number>`count(*)::int` }).from(salaryRecords).where(and(eq(salaryRecords.userId, userId), eq(salaryRecords.isArchived, false))),
+      db.select({ count: sql<number>`count(*)::int` }).from(transactions).where(eq(transactions.userId, userId)),
+      db.select({ createdAt: auditLogs.createdAt, action: auditLogs.action, entityType: auditLogs.entityType }).from(auditLogs).where(eq(auditLogs.userId, userId)).orderBy(desc(auditLogs.createdAt)).limit(1),
+    ]);
+
+    ok(res, {
+      apiStatus: 'online',
+      databaseStatus: 'connected',
+      databaseLatencyMs: Date.now() - started,
+      appVersion: '3.2.0',
+      schemaStatus: missingTables.length === 0 ? 'ready' : 'missing_tables',
+      totalTablesPresent: present.size,
+      missingTables,
+      userRecordCounts: {
+        expenses: expCount[0]?.count ?? 0,
+        income: incCount[0]?.count ?? 0,
+        salary: salCount[0]?.count ?? 0,
+        ledgerTransactions: payCount[0]?.count ?? 0,
+      },
+      lastAuditEvent: auditLast[0] ?? null,
+      checkedAt: new Date().toISOString(),
+    });
+  } catch (err) {
+    handleDbError(res, err, 'Save diagnostics could not verify database readiness.');
   }
 });
 

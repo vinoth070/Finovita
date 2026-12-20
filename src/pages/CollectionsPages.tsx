@@ -40,6 +40,7 @@ export const CollectionsPage: React.FC = () => {
   const [carryovers, setCarryovers] = useState<Carryover[]>([]);
   const [filterStatus, setFilterStatus] = useState('all');
   const [filterKind, setFilterKind] = useState<'all' | 'collection' | 'payable'>('all');
+  const [busyId, setBusyId] = useState<number | null>(null);
 
   const load = async () => {
     try {
@@ -54,6 +55,9 @@ export const CollectionsPage: React.FC = () => {
   useEffect(() => { void load(); /* eslint-disable-next-line */ }, [refreshKey]);
 
   const quickCollect = async (s: ScheduleItem) => {
+    if (busyId !== null) return;
+    setBusyId(s.id);
+    const idemKey = `sched-${s.id}-${s.scheduledDate}-${s.remainingAmount.toFixed(2)}`;
     try {
       await apiPost('/api/v1/payments', {
         direction: s.kind === 'collection' ? 'received' : 'paid',
@@ -62,20 +66,30 @@ export const CollectionsPage: React.FC = () => {
         amount: s.remainingAmount,
         paymentDate: s.scheduledDate,
         paymentMethod: 'cash',
-        idempotencyKey: `sched-${s.id}-${s.remainingAmount}-${Date.now()}`,
-      });
+        idempotencyKey: idemKey,
+      }, { 'Idempotency-Key': idemKey });
       showToast(i18n.language === 'ta' ? 'கட்டணம் பதிவு செய்யப்பட்டது' : 'Payment recorded');
       triggerRefresh();
       await load();
     } catch (err: any) {
       showToast(err.message, 'error');
+    } finally {
+      setBusyId(null);
     }
   };
 
   const updateStatus = async (id: number, status: 'skipped' | 'waived') => {
-    await apiPut(`/api/v1/collections/${id}/status`, { status });
-    showToast(i18n.language === 'ta' ? 'அட்டவணை புதுப்பிக்கப்பட்டது' : `Schedule marked ${status}`, 'info');
-    await load();
+    if (busyId !== null) return;
+    setBusyId(id);
+    try {
+      await apiPut(`/api/v1/collections/${id}/status`, { status });
+      showToast(i18n.language === 'ta' ? 'அட்டவணை புதுப்பிக்கப்பட்டது' : `Schedule marked ${status}`, 'info');
+      await load();
+    } catch (err: any) {
+      showToast(err.message, 'error');
+    } finally {
+      setBusyId(null);
+    }
   };
 
   const sym = prefs.currencySymbol;
@@ -162,12 +176,12 @@ export const CollectionsPage: React.FC = () => {
                   <td className="py-3 px-4 text-right whitespace-nowrap space-x-2">
                     {!['paid', 'skipped', 'waived'].includes(s.status) && s.remainingAmount > 0 && (
                       <>
-                        <button onClick={() => void quickCollect(s)} className="inline-flex items-center gap-1 text-xs font-semibold text-[var(--color-primary)] hover:underline cursor-pointer">
+                        <button disabled={busyId === s.id} onClick={() => void quickCollect(s)} className="inline-flex items-center gap-1 text-xs font-semibold text-[var(--color-primary)] hover:underline cursor-pointer disabled:opacity-50">
                           <CheckCircle2 className="w-3.5 h-3.5" />
                           {t('lending:statuses.paid')}
                         </button>
-                        <button onClick={() => void updateStatus(s.id, 'skipped')} className="text-xs text-[var(--text-muted)] hover:underline cursor-pointer">{t('lending:skip')}</button>
-                        <button onClick={() => void updateStatus(s.id, 'waived')} className="text-xs text-[var(--text-muted)] hover:underline cursor-pointer">{t('lending:waive')}</button>
+                        <button disabled={busyId === s.id} onClick={() => void updateStatus(s.id, 'skipped')} className="text-xs text-[var(--text-muted)] hover:underline cursor-pointer disabled:opacity-50">{t('lending:skip')}</button>
+                        <button disabled={busyId === s.id} onClick={() => void updateStatus(s.id, 'waived')} className="text-xs text-[var(--text-muted)] hover:underline cursor-pointer disabled:opacity-50">{t('lending:waive')}</button>
                       </>
                     )}
                   </td>

@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Plus, Search, HandCoins, Landmark, Users, Trash2, RotateCcw, ArrowLeft } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { useApp } from '../contexts/AppContext.tsx';
@@ -80,13 +80,15 @@ interface BorrowRow {
 
 export const LendingPage: React.FC = () => {
   const { t, i18n } = useTranslation(['lending', 'common']);
-  const { apiGet, apiPost, showToast, triggerRefresh, prefs, pageParams, refreshKey, navigate } = useApp();
+  const { apiGet, apiPost, showToast, triggerRefresh, prefs, pageParams, refreshKey, navigate, newIdempotencyKey } = useApp();
   const [loans, setLoans] = useState<LoanRow[]>([]);
   const [customers, setCustomers] = useState<Customer[]>([]);
   const [newModal, setNewModal] = useState(false);
   const [payModal, setPayModal] = useState<LoanRow | null>(null);
   const [preview, setPreview] = useState<any>(null);
   const [submitting, setSubmitting] = useState(false);
+  const loanIdemRef = useRef<string>('');
+  const payIdemRef = useRef<string>('');
   const [payForm, setPayForm] = useState({ amount: '', paymentDate: getTodayIST(), paymentMethod: 'cash', reference: '', notes: '' });
 
   const [form, setForm] = useState({
@@ -119,7 +121,12 @@ export const LendingPage: React.FC = () => {
   };
 
   useEffect(() => { void load(); /* eslint-disable-next-line */ }, [refreshKey]);
-  useEffect(() => { if (pageParams?.openNew) setNewModal(true); }, [pageParams?.openNew]);
+  useEffect(() => {
+    if (pageParams?.openNew) {
+      loanIdemRef.current = newIdempotencyKey('loan');
+      setNewModal(true);
+    }
+  }, [pageParams?.openNew, newIdempotencyKey]);
 
   // Live interest calculation preview from server engine
   useEffect(() => {
@@ -140,7 +147,7 @@ export const LendingPage: React.FC = () => {
           durationUnit: form.durationUnit,
           collectionFrequency: form.collectionFrequency,
           installmentCount: form.repaymentMethod === 'lump_sum' ? 1 : Math.max(1, Number(form.durationPeriods) || 1),
-        });
+        }, undefined, { trackSaveStatus: false });
         setPreview(res);
       } catch {
         setPreview(null);
@@ -154,6 +161,7 @@ export const LendingPage: React.FC = () => {
     const P = Number(form.principalAmount);
     if (P <= 0) return showToast('Enter valid principal amount', 'error');
     if (!form.customerId && !form.newCustomerName.trim()) return showToast('Select or add a customer', 'error');
+    if (!loanIdemRef.current) loanIdemRef.current = newIdempotencyKey('loan');
     setSubmitting(true);
     try {
       await apiPost('/api/v1/lending', {
@@ -173,7 +181,8 @@ export const LendingPage: React.FC = () => {
         repaymentStartDate: form.repaymentStartDate,
         paymentMethod: form.paymentMethod,
         notes: form.notes || null,
-      });
+      }, { 'Idempotency-Key': loanIdemRef.current });
+      loanIdemRef.current = '';
       setNewModal(false);
       setForm({ ...form, customerId: '', newCustomerName: '', newCustomerPhone: '', principalAmount: '', notes: '' });
       showToast(i18n.language === 'ta' ? 'கடன் கணக்கு உருவாக்கப்பட்டது' : 'Lending account created');
@@ -188,12 +197,13 @@ export const LendingPage: React.FC = () => {
 
   const submitPayment = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!payModal) return;
+    if (!payModal || submitting) return;
     const amt = Number(payForm.amount);
-    if (amt <= 0) return showToast('Enter valid payment amount', 'error');
+    if (!Number.isFinite(amt) || amt <= 0) return showToast('Enter valid payment amount', 'error');
+    if (!payIdemRef.current) payIdemRef.current = newIdempotencyKey('lpay');
+    const idemKey = payIdemRef.current;
     setSubmitting(true);
     try {
-      const idemKey = `lpay-${payModal.id}-${amt}-${payForm.paymentDate}-${Date.now()}`;
       await apiPost('/api/v1/payments', {
         direction: 'received',
         lendingAccountId: payModal.id,
@@ -203,7 +213,8 @@ export const LendingPage: React.FC = () => {
         reference: payForm.reference || null,
         notes: payForm.notes || null,
         idempotencyKey: idemKey,
-      });
+      }, { 'Idempotency-Key': idemKey });
+      payIdemRef.current = '';
       setPayModal(null);
       setPayForm({ amount: '', paymentDate: getTodayIST(), paymentMethod: 'cash', reference: '', notes: '' });
       showToast(i18n.language === 'ta' ? 'வசூல் பதிவு செய்யப்பட்டது' : 'Payment collected');
@@ -226,7 +237,7 @@ export const LendingPage: React.FC = () => {
         title={t('lending:lendingTitle')}
         subtitle={`${formatMoney(totalLent, sym)} · ${t('lending:remainingTotal')}: ${formatMoney(totalRemaining, sym)}`}
         actions={
-          <button onClick={() => setNewModal(true)} className={primaryBtnCls}>
+          <button onClick={() => { loanIdemRef.current = newIdempotencyKey('loan'); setNewModal(true); }} className={primaryBtnCls}>
             <Plus className="w-4 h-4" />
             {t('lending:giveMoney')}
           </button>
@@ -236,7 +247,7 @@ export const LendingPage: React.FC = () => {
       {loans.length === 0 ? (
         <EmptyState
           title={t('common:noRecords')}
-          action={<button onClick={() => setNewModal(true)} className={primaryBtnCls}>{t('lending:giveMoney')}</button>}
+          action={<button onClick={() => { loanIdemRef.current = newIdempotencyKey('loan'); setNewModal(true); }} className={primaryBtnCls}>{t('lending:giveMoney')}</button>}
         />
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
@@ -303,6 +314,7 @@ export const LendingPage: React.FC = () => {
                 {l.remainingTotal > 0 && (
                   <button
                     onClick={() => {
+                      payIdemRef.current = newIdempotencyKey('lpay');
                       setPayModal(l);
                       setPayForm((p) => ({ ...p, amount: String(Math.min(l.remainingTotal, Number(l.installmentAmount))) }));
                     }}
@@ -463,11 +475,13 @@ export const LendingPage: React.FC = () => {
 
 export const BorrowingPage: React.FC = () => {
   const { t, i18n } = useTranslation(['lending', 'common']);
-  const { apiGet, apiPost, showToast, triggerRefresh, prefs, pageParams, refreshKey } = useApp();
+  const { apiGet, apiPost, showToast, triggerRefresh, prefs, pageParams, refreshKey, newIdempotencyKey } = useApp();
   const [rows, setRows] = useState<BorrowRow[]>([]);
   const [newModal, setNewModal] = useState(false);
   const [payModal, setPayModal] = useState<BorrowRow | null>(null);
   const [submitting, setSubmitting] = useState(false);
+  const borrowIdemRef = useRef<string>('');
+  const repayIdemRef = useRef<string>('');
   const [payForm, setPayForm] = useState({ amount: '', paymentDate: getTodayIST(), paymentMethod: 'bank_transfer', notes: '' });
   const [form, setForm] = useState({
     lenderName: '',
@@ -494,10 +508,17 @@ export const BorrowingPage: React.FC = () => {
   };
 
   useEffect(() => { void load(); /* eslint-disable-next-line */ }, [refreshKey]);
-  useEffect(() => { if (pageParams?.openNew) setNewModal(true); }, [pageParams?.openNew]);
+  useEffect(() => {
+    if (pageParams?.openNew) {
+      borrowIdemRef.current = newIdempotencyKey('borrow');
+      setNewModal(true);
+    }
+  }, [pageParams?.openNew, newIdempotencyKey]);
 
   const submitBorrow = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (submitting) return;
+    if (!borrowIdemRef.current) borrowIdemRef.current = newIdempotencyKey('borrow');
     setSubmitting(true);
     try {
       await apiPost('/api/v1/borrowing', {
@@ -505,7 +526,8 @@ export const BorrowingPage: React.FC = () => {
         borrowedAmount: Number(form.borrowedAmount),
         interestRate: Number(form.interestRate) || 0,
         durationPeriods: Math.max(1, Number(form.durationPeriods) || 1),
-      });
+      }, { 'Idempotency-Key': borrowIdemRef.current });
+      borrowIdemRef.current = '';
       setNewModal(false);
       setForm({ ...form, lenderName: '', lenderPhone: '', borrowedAmount: '', notes: '' });
       showToast(i18n.language === 'ta' ? 'கடன் பதிவு சேமிக்கப்பட்டது' : 'Borrowing account created');
@@ -520,7 +542,9 @@ export const BorrowingPage: React.FC = () => {
 
   const submitRepay = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!payModal) return;
+    if (!payModal || submitting) return;
+    if (!repayIdemRef.current) repayIdemRef.current = newIdempotencyKey('bpay');
+    const idemKey = repayIdemRef.current;
     setSubmitting(true);
     try {
       await apiPost('/api/v1/payments', {
@@ -530,8 +554,9 @@ export const BorrowingPage: React.FC = () => {
         paymentDate: payForm.paymentDate,
         paymentMethod: payForm.paymentMethod,
         notes: payForm.notes || null,
-        idempotencyKey: `bpay-${payModal.id}-${payForm.amount}-${Date.now()}`,
-      });
+        idempotencyKey: idemKey,
+      }, { 'Idempotency-Key': idemKey });
+      repayIdemRef.current = '';
       setPayModal(null);
       showToast(i18n.language === 'ta' ? 'திருப்பிச் செலுத்தியது பதிவு செய்யப்பட்டது' : 'Repayment recorded');
       triggerRefresh();
@@ -598,6 +623,7 @@ export const BorrowingPage: React.FC = () => {
                 {b.totalRemaining > 0 && (
                   <button
                     onClick={() => {
+                      repayIdemRef.current = newIdempotencyKey('bpay');
                       setPayModal(b);
                       setPayForm((p) => ({ ...p, amount: String(Math.min(b.totalRemaining, Number(b.installmentAmount))) }));
                     }}
@@ -678,24 +704,33 @@ export const BorrowingPage: React.FC = () => {
 
 export const CustomersPage: React.FC = () => {
   const { t, i18n } = useTranslation(['lending', 'common']);
-  const { apiGet, apiPost, apiDelete, showToast, triggerRefresh, prefs, pageParams, refreshKey } = useApp();
+  const { apiGet, apiPost, apiDelete, showToast, triggerRefresh, prefs, pageParams, refreshKey, newIdempotencyKey } = useApp();
   const [customers, setCustomers] = useState<Customer[]>([]);
   const [search, setSearch] = useState('');
   const [selectedId, setSelectedId] = useState<number | null>(null);
   const [profile, setProfile] = useState<any>(null);
   const [modalOpen, setModalOpen] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const custIdemRef = useRef<string>('');
   const [form, setForm] = useState({ name: '', phone: '', address: '', notes: '' });
 
   const load = async () => {
-    const data = await apiGet<Customer[]>('/api/v1/customers');
-    setCustomers(data ?? []);
+    try {
+      const data = await apiGet<Customer[]>('/api/v1/customers');
+      setCustomers(data ?? []);
+    } catch (err: any) {
+      showToast(err.message, 'error');
+    }
   };
 
   useEffect(() => { void load(); /* eslint-disable-next-line */ }, [refreshKey]);
   useEffect(() => {
     if (pageParams?.customerId) setSelectedId(Number(pageParams.customerId));
-    if (pageParams?.openNew) setModalOpen(true);
-  }, [pageParams]);
+    if (pageParams?.openNew) {
+      custIdemRef.current = newIdempotencyKey('cust');
+      setModalOpen(true);
+    }
+  }, [pageParams, newIdempotencyKey]);
 
   useEffect(() => {
     if (!selectedId) {
@@ -707,18 +742,46 @@ export const CustomersPage: React.FC = () => {
 
   const submitCustomer = async (e: React.FormEvent) => {
     e.preventDefault();
-    await apiPost('/api/v1/customers', form);
-    setModalOpen(false);
-    setForm({ name: '', phone: '', address: '', notes: '' });
-    showToast(i18n.language === 'ta' ? 'வாடிக்கையாளர் சேர்க்கப்பட்டார்' : 'Customer added');
-    await load();
+    if (saving || !form.name.trim()) return;
+    if (!custIdemRef.current) custIdemRef.current = newIdempotencyKey('cust');
+    setSaving(true);
+    try {
+      await apiPost('/api/v1/customers', form, { 'Idempotency-Key': custIdemRef.current });
+      custIdemRef.current = '';
+      setModalOpen(false);
+      setForm({ name: '', phone: '', address: '', notes: '' });
+      showToast(i18n.language === 'ta' ? 'வாடிக்கையாளர் சேர்க்கப்பட்டார்' : 'Customer added');
+      await load();
+    } catch (err: any) {
+      showToast(err.message, 'error');
+    } finally {
+      setSaving(false);
+    }
   };
 
   const reversePayment = async (paymentId: number) => {
-    await apiPost(`/api/v1/payments/${paymentId}/reverse`, { reason: 'User initiated reversal' });
-    showToast(i18n.language === 'ta' ? 'கட்டணம் திரும்பப் பெறப்பட்டது' : 'Payment reversed (audit preserved)', 'info');
-    triggerRefresh();
-    if (selectedId) setProfile(await apiGet(`/api/v1/customers/${selectedId}`));
+    if (saving) return;
+    setSaving(true);
+    try {
+      await apiPost(`/api/v1/payments/${paymentId}/reverse`, { reason: 'User initiated reversal' });
+      showToast(i18n.language === 'ta' ? 'கட்டணம் திரும்பப் பெறப்பட்டது' : 'Payment reversed (audit preserved)', 'info');
+      triggerRefresh();
+      if (selectedId) setProfile(await apiGet(`/api/v1/customers/${selectedId}`));
+    } catch (err: any) {
+      showToast(err.message, 'error');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const archiveCustomer = async (id: number) => {
+    try {
+      await apiDelete(`/api/v1/customers/${id}`);
+      showToast(i18n.language === 'ta' ? 'வாடிக்கையாளர் காப்பகப்படுத்தப்பட்டார்' : 'Customer archived', 'info');
+      await load();
+    } catch (err: any) {
+      showToast(err.message, 'error');
+    }
   };
 
   const sym = prefs.currencySymbol;
@@ -810,7 +873,7 @@ export const CustomersPage: React.FC = () => {
                   <p className="text-base font-bold text-[var(--text-primary)] hover:text-[var(--color-primary)] truncate">{c.name}</p>
                   <p className="text-xs text-[var(--text-muted)] font-num">{c.phone || '—'}</p>
                 </button>
-                <button onClick={() => void apiDelete(`/api/v1/customers/${c.id}`).then(load)} className="p-1.5 text-[var(--text-muted)] hover:text-[var(--color-out)] cursor-pointer" title={t('common:delete')}>
+                <button onClick={() => void archiveCustomer(c.id)} className="p-1.5 text-[var(--text-muted)] hover:text-[var(--color-out)] cursor-pointer" title={t('common:delete')}>
                   <Trash2 className="w-4 h-4" />
                 </button>
               </div>
@@ -849,7 +912,7 @@ export const CustomersPage: React.FC = () => {
           </div>
           <div className="flex justify-end gap-2">
             <button type="button" onClick={() => setModalOpen(false)} className={secondaryBtnCls}>{t('common:cancel')}</button>
-            <button type="submit" className={primaryBtnCls}>{t('common:save')}</button>
+            <button type="submit" disabled={saving} className={primaryBtnCls}>{saving ? t('common:loading') : t('common:save')}</button>
           </div>
         </form>
       </Modal>

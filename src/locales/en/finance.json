@@ -44,5 +44,20 @@
   "totalSalaryPaid": "Paid Salary",
   "totalSalaryPending": "Pending Salary",
   "highestExpense": "Highest Expense",
-  "averageExpense": "Average Expense"
+  "averageExpense": "Average Expense",
+  "overviewTab": "Overview",
+  "budgetPlannerTab": "Monthly Budgets",
+  "budgetPlannerSub": "Set monthly and category spending limits with real-time alert indicators.",
+  "budgetMonth": "Planning Month",
+  "totalPlannedBudget": "Total Budget Limit",
+  "totalBudgetSpent": "Spent This Month",
+  "totalBudgetRemaining": "Remaining Budget",
+  "budgetAlertsSummary": "Alert Status",
+  "onTrack": "On Track",
+  "warningThreshold": "Warning Alert at (%)",
+  "selectCategory": "Linked Category",
+  "editBudget": "Edit Budget",
+  "quickAddCategories": "Quick-Add Unbudgeted Categories",
+  "matchedExpenses": "expenses",
+  "openBudgetPlanner": "Monthly Budgets"
 }
